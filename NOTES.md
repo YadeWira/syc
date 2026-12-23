@@ -100,6 +100,41 @@ The speeds are of the copies alone at a load of 22-35, on a CPU with 80 MB
 of L3: good to rank, not to quote; a modest CPU will lose more, so the
 real decoder has to be measured there too (or with the cache held).
 
+### Real blocks (prototype, the same day)
+
+`tools/window_est.c` now also writes the blocks: each chunk's own table (17
+literal-only codes, the 3 extended matches, the 236 commonest pairs), tokens,
+offsets of 2 and 3 bytes one after the other, raw literals. A bounds-checked
+decoder (AVX2) gives every block back. One core, load 11-16, best of 9:
+
+| v4-like, 4 MiB blocks | silesia.tar | decode | mixed corpus | decode |
+|---|---|---|---|---|
+| 64 KiB | 34.59% | 2186 MB/s | 58.56% | 2262 MB/s |
+| 256 KiB, careful | 33.44% | 2103 | 57.84% | 2230 |
+| 1 MiB | 31.70% | 1774 | 57.13% | 2025 |
+| 1 MiB, careful | 32.26% | 2073 | 57.23% | 2196 |
+| 4 MiB, careful | 31.63% | 2200 | 56.15% | 2081 |
+
+- The far flag itself costs the decoder 3-5% (2296 without it against 2186
+  on silesia.tar; 2334 against 2262): so v4 and v5 keep their own decoder.
+- The tables hold the third kind of pair well: 0.04 points over the estimate.
+- Timings +-5%; not measured on a CPU with a small L3.
+
+Draft of v6 (v7 = v6 with v5's literal chunks), where it differs from v4/v5:
+- entry bit 12: *far offset*; only with bit 11 clear. The token takes 3
+  bytes of the offset stream, distance - 1 (1..2^24); an extended match
+  counts from 4. Near and far offsets share the stream, in token order.
+- offCount becomes the offset stream's size in bytes.
+- the previous offset may be a far one.
+- header: v4 blocks of more than one chunk have bits 28-0 for tokLen, all
+  taken; so v6 needs a mark of its own (the container's codec number plus
+  a first byte, or tokLen's top bit, free while blocks stay under 256 MiB).
+  Open.
+- a built-in table with far entries, generated as v4's was. Open.
+
+Encoder memory: the tree is 8 bytes per position of the window: 8 MiB a
+thread for 1 MiB, 32 for 4 MiB (0.5 today). Hash chains: half.
+
 ## The pipeline's memory (2026-12-23)
 
 TPipeline kept 2N slots, each with a raw buffer and a payload buffer of a
