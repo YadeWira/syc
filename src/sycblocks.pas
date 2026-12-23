@@ -43,6 +43,13 @@ function crc32(crc: UInt32; p: PByte; n: SizeInt): UInt32;
 var
   { the C version of crc32 (when built in); False: the Pascal one }
   CrcUseC: Boolean = {$ifdef SYLZ_PUREPASCAL}False{$else}True{$endif};
+  { with it, the CPU's own instructions (PCLMULQDQ; arm64's CRC32); set at
+    startup where the CPU has them }
+  CrcUseHw: Boolean = False;
+
+{ whether this CPU (and this build) has them }
+function CrcHasHw: Boolean;
+
 
 procedure WriteU32(s: TStream; v: UInt32);
 function ReadU32(s: TStream): UInt32;
@@ -239,7 +246,33 @@ end;
 { sylzc.o comes linked with the sylz unit }
 function sylzc_crc32(crc: UInt32; p: PByte; n: SizeInt; tables: PUInt32): UInt32;
   cdecl; external name 'sylzc_crc32';
+{$if defined(CPUX86_64) or defined(CPUI386) or defined(CPUAARCH64)}
+{$define CRC_HW}
+function sylzc_crc32_hw(crc: UInt32; p: PByte; n: SizeInt; tables: PUInt32): UInt32;
+  cdecl; external name 'sylzc_crc32_hw';
 {$endif}
+{$if defined(CPUX86_64) or defined(CPUI386)}
+function sylzc_crc32_hw_ok: LongInt; cdecl; external name 'sylzc_crc32_hw_ok';
+{$endif}
+{$if defined(CPUAARCH64) and defined(linux)}
+function getauxval(kind: PtrUInt): PtrUInt; cdecl; external 'c' name 'getauxval';
+{$endif}
+{$endif}
+
+function CrcHasHw: Boolean;
+begin
+{$if not defined(CRC_HW)}
+  Result := False;
+{$elseif defined(CPUX86_64) or defined(CPUI386)}
+  Result := sylzc_crc32_hw_ok <> 0;
+{$elseif defined(linux)}
+  Result := getauxval(16 { AT_HWCAP }) and $80 { HWCAP_CRC32 } <> 0;
+{$elseif defined(darwin)}
+  Result := True;   { every Apple Silicon }
+{$else}
+  Result := False;
+{$endif}
+end;
 
 function crc32(crc: UInt32; p: PByte; n: SizeInt): UInt32;
 var
@@ -248,7 +281,13 @@ begin
 {$ifndef SYLZ_PUREPASCAL}
   { the C version (sylzc.c), same results: FPC ran this loop at ~1.2 GB/s }
   if CrcUseC then
+  begin
+  {$ifdef CRC_HW}
+    if CrcUseHw and (n >= 16) then
+      Exit(sylzc_crc32_hw(crc, p, n, @crcTable[0, 0]));
+  {$endif}
     Exit(sylzc_crc32(crc, p, n, @crcTable[0, 0]));
+  end;
 {$endif}
   crc := not crc;
   while n >= 8 do
@@ -1014,4 +1053,5 @@ end;
 initialization
   InitCriticalSection(tempsLock);
   CrcInit;
+  CrcUseHw := CrcHasHw;
 end.

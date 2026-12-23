@@ -228,6 +228,7 @@ begin
   CdcUseC := fast;
   CryptoUseC := fast;
   CrcUseC := fast;
+  CrcUseHw := (name = 'auto') and CrcHasHw;
 {$endif}
 end;
 
@@ -264,6 +265,8 @@ begin
     Result := Result + ' (the decoder takes SSE2 when the CPU has it)';
     {$endif}
   {$endif}
+    if CrcUseHw then
+      Result := Result + ', CRC-32 by the CPU';
   end;
 {$endif}
 end;

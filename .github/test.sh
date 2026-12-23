@@ -28,8 +28,23 @@ out/cryptotest --dump 50 pascal | "$PY" tools/crypto_xcheck.py
 echo '== sycdedup'
 out/sycdedup
 echo '== sylzedge'
-out/sylzedge
-SYLZ_NOASM=1 out/sylzedge
+# in N parts at once (one a CPU, at most 16)
+N=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 2)
+[ "$N" -le 16 ] || N=16
+for noasm in '' 1; do
+  pids=
+  k=0
+  while [ $k -lt "$N" ]; do
+    SYLZ_NOASM=$noasm out/sylzedge $k/"$N" > "$W/edge$k.out" 2>&1 &
+    pids="$pids $!"
+    k=$((k + 1))
+  done
+  bad=
+  for p in $pids; do wait "$p" || bad=1; done
+  [ -z "$bad" ] || { cat "$W"/edge*.out; exit 1; }
+  # shellcheck disable=SC2016
+  awk '{ c += $2; f += $4 } END { print "ok: " c " cases, " f " failures" }' "$W"/edge*.out
+done
 
 echo '== syc s: the self-test of the binary itself; syc r: the report'
 "$SYC" s -q

@@ -528,8 +528,9 @@ procedure PathAgreement(const data: TBytes; n: SizeInt);
 {$ifndef SYLZ_PUREPASCAL}
 var
   d1, d2: TBlake2sDigest;
-  i, len, at, a, b: SizeInt;
-  ok: Boolean;
+  i, len, at, a, b, half: SizeInt;
+  c: UInt32;
+  ok, okHw: Boolean;
   prm: TCdcParams;
   key: TKey32;
   nonce: TNonce24;
@@ -540,16 +541,28 @@ var
   many: array[0..6] of TBlake2sDigest;
 begin
   ok := True;
-  for i := 1 to 200 do
+  okHw := True;
+  for i := 1 to 400 do
   begin
     len := Rnd mod 5000;
     at := Rnd mod (n - len);
-    CrcUseC := True;
-    a := crc32(0, @data[at], len);
+    { every length around the 64- and 16-byte steps, then bigger ones; in one
+      go and from a crc in progress }
+    if i <= 150 then
+      len := i;
     CrcUseC := False;
-    ok := ok and (crc32(0, @data[at], len) = UInt32(a));
+    c := crc32(0, @data[at], len);
+    half := len div 2;
+    CrcUseC := True;
+    CrcUseHw := False;
+    ok := ok and (crc32(0, @data[at], len) = c);
+    CrcUseHw := CrcHasHw;
+    okHw := okHw and (crc32(0, @data[at], len) = c)
+      and (crc32(crc32(0, @data[at], half), @data[at + half], len - half) = c);
   end;
-  Check(ok, 'CRC-32: C and Pascal agree on 200 inputs');
+  Check(ok, 'CRC-32: C and Pascal agree on 400 inputs');
+  if CrcHasHw then
+    Check(okHw, 'CRC-32: the CPU''s instructions and Pascal agree on 400 inputs');
 
   ok := True;
   for i := 1 to 200 do
@@ -852,7 +865,7 @@ end;
 procedure SelfTest;
 var
   text, binary, runs, noise, tiny: TBytes;
-  keep: array[0..7] of Boolean;
+  keep: array[0..8] of Boolean;
   flags: Integer;
   p: Integer;
   paths: TPathSets;
@@ -866,6 +879,7 @@ begin
   keep[5] := CryptoUseC;
   keep[6] := CrcUseC;
   keep[7] := HufPreferC;
+  keep[8] := CrcUseHw;
   stPassed := 0;
   stFailed := 0;
   stPrefix := '';
@@ -919,6 +933,7 @@ begin
     CryptoUseC := keep[5];
     CrcUseC := keep[6];
     HufPreferC := keep[7];
+    CrcUseHw := keep[8];
     Phase('s: a stream and an archive');
     CommandsCase(text, binary, 300000, 160000);
   finally
@@ -930,6 +945,7 @@ begin
     CryptoUseC := keep[5];
     CrcUseC := keep[6];
     HufPreferC := keep[7];
+    CrcUseHw := keep[8];
     stPrefix := '';
   end;
 end;

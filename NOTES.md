@@ -69,6 +69,29 @@ Test data lives outside the repo, in `/mnt/IA_LAB/agentes/syc/`
 (`silesia/`, `silesia.tar`, `mixed/` + `mixed.tar` (the table's training
 mix), and `lzbench/` built from source).
 
+## CRC-32 by the CPU (2026-12-23)
+
+Slicing by 8 was 57% of `syc t` on a level-1 stream (perf, one core), 23%
+on an archive, 16% of `c -1`, 9% of `a -1`. `sylzc_crc32_hw` (sylzc.c)
+takes the CPU's instructions where they are found at startup (`CrcHasHw`,
+sycblocks.pas); the tables stay for the rest, for `--paths c` and for the
+last bytes; the same CRC.
+
+- x86-64 and i386: PCLMULQDQ (cpuid), four 16-byte lanes folded 64 bytes
+  on, from 64 bytes up. The 16 bytes left go through the tables: no
+  Barrett step to get wrong, a few ns a call. The file stays baseline
+  SSE2/i686 (`target` on the function; on i386 it aligns the stack, which
+  FPC keeps to 4 bytes).
+- arm64: the CRC32 instructions, 8 bytes each (HWCAP_CRC32 on Linux;
+  every Mac). Not PMULL: the Raspberry Pi 4 has CRC32 but no PMULL.
+
+silesia.tar, -t 1, CPU 26, load 4-8, best of 3, 1.0.0 -> now: `t`
+1143 -> 2322 MB/s, `c -1` 324 -> 379 MB/s. syc s checks the three paths on
+400 inputs (every length 1..150, and a CRC in two pieces).
+
+`sylzedge K/N` runs a part of its cases, and CI runs one a CPU: the same
+11602026 cases in 82 s instead of ~19 min of one core.
+
 ## The audit before 1.0.0, and the CLI's look (2026-11-17)
 
 Four independent reviews (archives, streams and encryption, the CLI and the

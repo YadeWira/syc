@@ -2540,6 +2540,89 @@ uint32_t sylzc_crc32(uint32_t crc, const uint8_t *p, intptr_t n, const uint32_t 
     return ~crc;
 }
 
+/* The same CRC-32 with the CPU's instructions, called only where they are
+   there (CrcHasHw in sycblocks.pas). tables as above. */
+#if defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>   /* header only: inline asm, no libc */
+
+typedef long long v2di __attribute__((vector_size(16)));
+typedef long long v2di_u __attribute__((vector_size(16), aligned(1), may_alias));
+
+/* PCLMULQDQ: cpuid leaf 1, ecx bit 1 (edx bit 26: SSE2) */
+int sylzc_crc32_hw_ok(void)
+{
+    unsigned a, b, c, d;
+    return __get_cpuid(1, &a, &b, &c, &d) && (c & 2) && (d & (1u << 26));
+}
+
+#define CRC_FOLD(x, k, m) \
+    ((v2di)__builtin_ia32_pclmulqdq128((x), (k), 0x00) \
+     ^ (v2di)__builtin_ia32_pclmulqdq128((x), (k), 0x11) ^ (m))
+#define CRC_LOAD(q) (*(const v2di_u *)(q))
+
+/* Four 16-byte lanes, each step carrying the lanes 64 bytes on by a
+   carry-less multiplication (Gopal et al., "Fast CRC Computation for
+   Generic Polynomials Using PCLMULQDQ Instruction", Intel, 2009; the
+   constants are x^(512+32), x^(512-32), x^(128+32), x^(128-32) mod the
+   polynomial, reflected). What is left at the end is 16 bytes with the
+   whole message's remainder: the tables take them, and the tail. */
+__attribute__((target("sse2,pclmul")))
+#ifdef __i386__
+__attribute__((force_align_arg_pointer))   /* FPC keeps 4 bytes only */
+#endif
+uint32_t sylzc_crc32_hw(uint32_t crc, const uint8_t *p, intptr_t n, const uint32_t *tables)
+{
+    if (n >= 64) {
+        const v2di k64 = {0x154442bd4LL, 0x1c6e41596LL};
+        const v2di k16 = {0x1751997d0LL, 0x0ccaa009eLL};
+        const v2di first = {(long long)(uint64_t)(uint32_t)~crc, 0};
+        v2di x0 = CRC_LOAD(p) ^ first, x1 = CRC_LOAD(p + 16),
+             x2 = CRC_LOAD(p + 32), x3 = CRC_LOAD(p + 48);
+        union { v2di v; uint8_t b[16]; } rest;
+        p += 64;
+        n -= 64;
+        while (n >= 64) {
+            x0 = CRC_FOLD(x0, k64, CRC_LOAD(p));
+            x1 = CRC_FOLD(x1, k64, CRC_LOAD(p + 16));
+            x2 = CRC_FOLD(x2, k64, CRC_LOAD(p + 32));
+            x3 = CRC_FOLD(x3, k64, CRC_LOAD(p + 48));
+            p += 64;
+            n -= 64;
+        }
+        x0 = CRC_FOLD(x0, k16, x1);
+        x0 = CRC_FOLD(x0, k16, x2);
+        x0 = CRC_FOLD(x0, k16, x3);
+        while (n >= 16) {
+            x0 = CRC_FOLD(x0, k16, CRC_LOAD(p));
+            p += 16;
+            n -= 16;
+        }
+        rest.v = x0;
+        /* ~0: sylzc_crc32 inverts at both ends, here it must start at 0 */
+        crc = sylzc_crc32(~(uint32_t)0, rest.b, 16, tables);
+    }
+    return sylzc_crc32(crc, p, n, tables);
+}
+#elif defined(__aarch64__)
+/* The CRC32 instructions: in every ARMv8.1 CPU and in most 8.0 ones (the
+   Cortex-A53 and A72 of the Raspberry Pi 3 and 4). In asm, so that the rest
+   of this file stays baseline ARMv8.0. */
+uint32_t sylzc_crc32_hw(uint32_t crc, const uint8_t *p, intptr_t n, const uint32_t *tables)
+{
+    (void)tables;
+    crc = ~crc;
+    while (n >= 8) {
+        uint64_t v = read64(p);
+        __asm__(".arch_extension crc\n\tcrc32x %w0, %w0, %x1" : "+r"(crc) : "r"(v));
+        p += 8;
+        n -= 8;
+    }
+    while (n-- > 0)
+        __asm__(".arch_extension crc\n\tcrc32b %w0, %w0, %w1" : "+r"(crc) : "r"((uint32_t)*p++));
+    return ~crc;
+}
+#endif
+
 /* ── the archive's fragment cutter (syccdc.pas) ───────────────────────── */
 
 /* CdcCut in syccdc.pas, the reference: the length of the fragment at p

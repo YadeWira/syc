@@ -10,7 +10,8 @@
   a 32-bit decoder once wrapped them to a small or negative length and
   moved its output pointer before the buffer; they must decode to -1.
 
-  Usage: sylzedge [corrupt]   (corrupt: only the corrupt blocks;
+  Usage: sylzedge [corrupt | K/N]   (corrupt: only the corrupt blocks;
+  K/N, K from 0: that part of N, all of them make the whole run;
   SYLZ_NOASM=1: Pascal code paths only; SYLZ_C=1: C
   instead of assembler where both exist) }
 program sylzedge;
@@ -28,8 +29,8 @@ const
 var
   src, dst, outb: PByte;
   ctx: TSylzCtx;
-  n, cap, r, d, i, level, kind, flags, fails: Integer;
-  cases: Int64;
+  n, cap, r, d, i, level, kind, flags, fails, part, parts: Integer;
+  cases, turn: Int64;
   seed: UInt32;
 
 function Rnd: UInt32;
@@ -276,6 +277,19 @@ begin
     WriteLn('ok: ', cases, ' cases, ', fails, ' failures');
     Halt(Ord(fails > 0));
   end;
+  part := 0;
+  parts := 1;
+  if ParamStr(1) <> '' then
+  begin
+    i := Pos('/', ParamStr(1));
+    part := StrToIntDef(Copy(ParamStr(1), 1, i - 1), -1);
+    parts := StrToIntDef(Copy(ParamStr(1), i + 1, 9), 0);
+    if (part < 0) or (part >= parts) then
+    begin
+      WriteLn(StdErr, 'usage: sylzedge [corrupt | K/N], K from 0 to N-1');
+      Halt(2);
+    end;
+  end;
   src := GetMem(MAXN + 16);
   dst := GetMem(SylzBound(MAXN) + CANARY);
   outb := GetMem(MAXN + CANARY);
@@ -283,7 +297,9 @@ begin
   for kind := 0 to 4 do
     for n := 0 to MAXN do
     begin
-      Fill(kind, n);
+      Fill(kind, n);   { the other parts' too: the same data whatever N }
+      if n mod parts <> part then
+        Continue;
       for level := SYLZ_MINLEVEL to SYLZ_MAXLEVEL do
         for flags := 0 to 3 do   { SYLZ_ENTROPY, SYLZ_V4 }
           for cap := 0 to SylzBound(n) do
@@ -334,12 +350,20 @@ begin
   src[0] := 7;
   dst := GetMem(SylzBound(n) + LONG_CANARY);
   kind := 5;
+  turn := 0;
   for level := SYLZ_MINLEVEL to SYLZ_MAXLEVEL do
     for flags := 0 to 3 do
     begin
       cap := n div 256 - 64;
       while cap < n div 255 + 64 do
       begin
+        { one capacity a part, in turn: the high levels take the longest }
+        Inc(turn);
+        if turn mod parts <> part then
+        begin
+          Inc(cap, 5);
+          Continue;
+        end;
         Inc(cases);
         FillChar(dst^, cap + LONG_CANARY, $A5);
         r := SylzCompressEx(ctx, src, n, dst, cap, level, flags);
@@ -357,7 +381,8 @@ begin
   FreeMem(dst);
   FreeMem(src);
   SylzCtxFree(ctx);
-  CorruptExtensions;
+  if part = 0 then
+    CorruptExtensions;
   WriteLn('ok: ', cases, ' cases, ', fails, ' failures');
   if fails > 0 then
     Halt(1);
