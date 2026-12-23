@@ -69,6 +69,22 @@ Test data lives outside the repo, in `/mnt/IA_LAB/agentes/syc/`
 (`silesia/`, `silesia.tar`, `mixed/` + `mixed.tar` (the table's training
 mix), and `lzbench/` built from source).
 
+## An archive without some of its data, with -t 2 and up (2026-12-23)
+
+`ReadAll` gave a batch back to the reader thread and then looked at
+`b.last` to know whether to go on. In between, on a busy machine, the
+reader could fill that same batch with the end of the files and set
+`last`: the loop ended with one or two batches (up to 16 MiB) not stored.
+`syc a` said all was well; its index was refused by every later command
+("corrupt index (file size or reference count ...)" or "size does not
+match its fragments"). From 0.3.4 to 1.0.0; never with -t 1, the default.
+Seen once in some hundreds of runs at a load of 27; a `Sleep(50)` after
+the event makes it happen every time, and with the fix never.
+
+Now `last` is read before the batch goes back, and `CheckStored` compares
+the bytes read with the bytes stored before the version is committed: any
+such mistake ends in exit 4 with the archive as it was.
+
 ## The audit before 1.0.0, and the CLI's look (2026-11-17)
 
 Four independent reviews (archives, streams and encryption, the CLI and the

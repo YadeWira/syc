@@ -399,6 +399,7 @@ type
     cur: TBatch;                 { the one being hashed }
     reader: TThread;
     fullEv, freeEv: array[0..NUM_BATCHES - 1] of PRTLEvent;
+    batchBytes: Int64;               { bytes of the batches stored: totalIn at the end }
     readError: string;           { the reader thread's exception, if any }
     { the reader's place: the next entry, the open file, its buffer }
     rdEntry: SizeInt;
@@ -424,6 +425,7 @@ type
     procedure HashOne(i: SizeInt);
     procedure FillBatch(b: TBatch);
     procedure StoreBatch(b: TBatch);
+    procedure CheckStored;
     procedure ReadAll;
     procedure WriteIndexAndCommit(vstart: Int64);
   end;
@@ -844,6 +846,7 @@ var
   i: SizeInt;
 begin
   cur := b;
+  Inc(batchBytes, b.len);
   pool.Run((b.n + HASH_GROUP - 1) div HASH_GROUP, @HashOne);
   for i := 0 to b.n - 1 do
     Fragment(@b.data[b.frags[i].off], b.frags[i].len, b.hash[i], b.frags[i].entry);
@@ -889,11 +892,20 @@ begin
   until b.last;
 end;
 
+{ before the version is committed: every byte read is in it }
+procedure TAdder.CheckStored;
+begin
+  if batchBytes <> totalIn then
+    Fail(EXIT_FATAL, Format('internal error: %d bytes read but %d stored '
+      + '(the archive is left as it was); please report it', [totalIn, batchBytes]));
+end;
+
 { every file's data: cut, hashed, stored }
 procedure TAdder.ReadAll;
 var
   i, k: Integer;
   b: TBatch;
+  last: Boolean;
 begin
   SetLength(rdBuf, 4 * prm.maxSize);
   for i := 0 to NUM_BATCHES - 1 do
@@ -909,6 +921,7 @@ begin
       FillBatch(batches[0]);
       StoreBatch(batches[0]);
     until batches[0].last;
+    CheckStored;
     Exit;
   end;
   for i := 0 to NUM_BATCHES - 1 do
@@ -925,12 +938,18 @@ begin
     if readError <> '' then
       Fail(EXIT_FATAL, readError);
     StoreBatch(b);
-    if not b.last then
+    { looked at before the batch goes back: the reader may fill it again at
+      once, with the end of the files, and set b.last. Read afterwards (syc
+      0.3.4 to 1.0.0), that ended the loop with batches still to store: an
+      archive without their data, whose index syc then refused }
+    last := b.last;
+    if not last then
       RTLEventSetEvent(freeEv[k]);
     k := (k + 1) mod NUM_BATCHES;
-  until b.last;
+  until last;
   reader.WaitFor;
   FreeAndNil(reader);
+  CheckStored;
 end;
 
 procedure TAdder.WriteIndexAndCommit(vstart: Int64);
