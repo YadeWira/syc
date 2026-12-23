@@ -126,11 +126,22 @@ Draft of v6 (v7 = v6 with v5's literal chunks), where it differs from v4/v5:
   counts from 4. Near and far offsets share the stream, in token order.
 - offCount becomes the offset stream's size in bytes.
 - the previous offset may be a far one.
-- header: v4 blocks of more than one chunk have bits 28-0 for tokLen, all
-  taken; so v6 needs a mark of its own (the container's codec number plus
-  a first byte, or tokLen's top bit, free while blocks stay under 256 MiB).
-  Open.
-- a built-in table with far entries, generated as v4's was. Open.
+- header: a u32 mark, `00 00 00 70` (v6) or `00 00 00 F0` (v7), then the
+  block as v4/v5 would start (a u32 with tokLen and so on). The mark is
+  a v4/v5 header the format already forbids: one chunk (bit 29), no tokens,
+  update flag (bit 28). syc 1.0.0, 1.0.1 and today's, x86-64 and i386,
+  on their assembler, C and Pascal paths, refuse it (108 tries of
+  `syc d --raw`; a valid v4 block as the control passes): exit 3, not
+  wrong data.
+- the table at the block's start is SYLZ_TOKENS4, as in v4: it has no far
+  entries, and the first chunk's update brings them, at most 769 bytes,
+  nothing in a block bigger than 64 KiB; smaller ones stay v4/v5 (no
+  distance in them is far).
+
+How to build it: a unit of its own (its encoder, its decoder), not a third
+kind inside sylz.pas. There the two kinds are in the tables' cells, the
+optimal parser, the chunk writer and their C and assembler twins, and v4/v5
+would pay the flag's 3-5%.
 
 Encoder memory: the tree is 8 bytes per position of the window: 8 MiB a
 thread for 1 MiB, 32 for 4 MiB (0.5 today). Hash chains: half.
