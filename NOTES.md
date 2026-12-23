@@ -70,6 +70,36 @@ Test data lives outside the repo, in `/mnt/IA_LAB/agentes/syc/`
 (`silesia/`, `silesia.tar`, `mixed/` + `mixed.tar` (the table's training
 mix), and `lzbench/` built from source).
 
+## A bigger window: what it would give (2026-12-23, estimate, no format yet)
+
+For 1.1.0, an optional format v6/v7 (v4/v5 with a longer reach). Idea: one
+of a token table entry's free bits (12) says *far offset*, 3 bytes instead
+of 2 (distances to 2^24); the rest as v4/v5.
+
+`tools/window_est.c` (gcc -O2 -march=native -fopenmp, -lm) parses blocks of
+4 MiB with a binary tree of depth 64 and an optimal parse under that cost
+model, and decodes its sequences with a plain loop (no tokens or Huffman).
+It lands near syc's real level 10 with W = 64 KiB: 34.56% against 34.96%
+(v4), 32.22% against 32.43% (v5). "Careful" = far matches of 8 bytes and
+up, priced 1 byte above their size.
+
+| silesia.tar | v4-like | v5-like | copy loop, v5-like |
+|---|---|---|---|
+| 64 KiB | 34.56% | 32.22% | 3405 MB/s |
+| 256 KiB | 33.10% (-4.2%) | 31.28% (-2.9%) | |
+| 1 MiB | 31.65% (-8.4%) | 30.21% (-6.2%) | 2060 |
+| 1 MiB, careful | 32.22% (-6.8%) | 30.56% (-5.1%) | 2822 |
+| 4 MiB | 30.95% (-10.4%) | 29.65% (-8.0%) | 2122 |
+| 4 MiB, careful | | 30.07% (-6.7%) | 2480 |
+
+Mixed corpus, careful: 1 MiB -2.3% (v4), -2.2% (v5); 4 MiB -4.0% (v5).
+Every Silesia file gains with 1 MiB: xml -16%, nci -13%, samba and reymont
+-9%, dickens -7%; x-ray -0.2%, mr and sao -1%.
+
+The speeds are of the copies alone at a load of 22-35, on a CPU with 80 MB
+of L3: good to rank, not to quote; a modest CPU will lose more, so the
+real decoder has to be measured there too (or with the cache held).
+
 ## The pipeline's memory (2026-12-23)
 
 TPipeline kept 2N slots, each with a raw buffer and a payload buffer of a
