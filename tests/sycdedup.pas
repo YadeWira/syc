@@ -298,7 +298,7 @@ begin
   for count := 1 to 5 do
     Blake2sMany(@msg[0], @len[0], N, @dig[0]);
   ms := GetTickCount64 - t0;
-  WriteLn(Format('blake2s, 4 lanes: %.0f MB/s', [5.0 * total / 1e6 / Max(ms, 1) * 1000]));
+  WriteLn(Format('blake2s in lanes, simd %d: %.0f MB/s', [Blake2sSimd, 5.0 * total / 1e6 / Max(ms, 1) * 1000]));
 end;
 
 procedure Dump(const data: TBytes);
@@ -336,8 +336,12 @@ begin
   Blake2sUseC := True;
   TestBlake2s;
   WriteLn('blake2s, C: checked');
-  TestMany(data);
-  WriteLn('blake2s, 4 lanes: checked');
+  for i := 0 to Blake2sBest do
+  begin
+    Blake2sSimd := i;
+    TestMany(data);
+  end;
+  WriteLn('blake2s in lanes: checked');
 {$endif}
   { the C cutter against the Pascal one, at every start of a sample }
 {$ifndef SYLZ_PUREPASCAL}

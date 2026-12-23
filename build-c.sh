@@ -33,6 +33,15 @@ build_c() {
   if ! $_bc_cc --version 2>/dev/null | grep -qi clang; then
     _bc_extra="$_bc_extra -fno-tree-loop-distribute-patterns"
   fi
+  # Windows x86-64: gcc's stack there is not aligned for AVX (gcc bug 54412);
+  # with an assembler that can make those moves unaligned, AVX2 is built in
+  case "$_bc_os $*" in *win64*)
+    _bc_una=-Wa,-muse-unaligned-vector-move
+    if echo | $_bc_cc $_bc_una -c -x c - -o "$_bc_out/probe.o" 2>/dev/null; then
+      _bc_extra="$_bc_extra $_bc_una -DSYLZC_WIN64_AVX2"
+    fi
+    rm -f "$_bc_out/probe.o" ;;
+  esac
   # shellcheck disable=SC2086
   $_bc_cc $CFLAGS_SYLZ $_bc_extra $CFLAGS_EXTRA -c src/sylzc.c -o "$_bc_out/sylzc.o"
 }

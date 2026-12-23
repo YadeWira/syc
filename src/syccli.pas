@@ -225,6 +225,9 @@ begin
   HufPreferC := name = 'c';
 {$ifndef SYLZ_PUREPASCAL}
   Blake2sUseC := fast;
+  Blake2sSimd := 0;
+  if name = 'auto' then
+    Blake2sSimd := Blake2sBest;
   CdcUseC := fast;
   CryptoUseC := fast;
   CrcUseC := fast;
@@ -267,6 +270,10 @@ begin
   {$endif}
     if CrcUseHw then
       Result := Result + ', CRC-32 by the CPU';
+    case Blake2sSimd of
+      1: Result := Result + ', BLAKE2s with SSSE3';
+      2: Result := Result + ', BLAKE2s with AVX2';
+    end;
   end;
 {$endif}
 end;

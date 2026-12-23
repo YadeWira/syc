@@ -335,7 +335,7 @@ end;
 const
   NUM_BATCHES = 3;
   BATCH_SIZE = 8 shl 20;
-  HASH_GROUP = 8;   { fragments a hashing task takes: ~110 in a batch }
+  HASH_GROUP = 16;  { fragments a hashing task takes: ~110 in a batch, and twice AVX2's lanes }
 
 type
   { fragments cut from the files, in order, not yet hashed }
@@ -716,7 +716,7 @@ begin
 end;
 
 { group i of the batch's fragments (HASH_GROUP of them), hashed together:
-  Blake2sMany works four at a time }
+  Blake2sMany works four or eight at a time }
 procedure TAdder.HashOne(i: SizeInt);
 var
   msg: array[0..HASH_GROUP - 1] of PByte;

@@ -2719,24 +2719,16 @@ void sylzc_blake2s_blocks(uint32_t *h, const uint8_t *p, intptr_t n, uint64_t *t
 }
 
 
-/* Many messages at once, four lanes: lane k of every vector is a message
-   of its own. A lane whose message ends takes the next one, so lanes stay
-   busy whatever the lengths; the last message or two finish on the
-   scalar code. GCC's vector extensions: SSE2 on x86, NEON on arm64. The
-   reference is hashing each message on its own (Blake2sMany in
-   blake2s.pas); tests/sycdedup compares them. */
-typedef uint32_t b2s_v4 __attribute__((vector_size(16)));
+/* Many messages at once, in vector lanes: lane k of every vector is a
+   message of its own. A lane whose message ends takes the next one, so
+   lanes stay busy whatever the lengths; the last message finishes on the
+   scalar code. The loop is src/sylzc_b2s.h, included once per width: four
+   lanes (SSE2 on x86, NEON on arm64), four with SSSE3's byte shuffles, and
+   eight with AVX2, the last two where cpuid finds them. The reference is
+   hashing each message on its own (Blake2sMany in blake2s.pas);
+   tests/sycdedup compares them. */
 
-#define B2S_VROR(x, c) (((x) >> (c)) | ((x) << (32 - (c))))
-#define B2S_VG(a, b, c, d, x, y)                                    \
-    do {                                                            \
-        a += b + (x); d = B2S_VROR(d ^ a, 16);                      \
-        c += d;       b = B2S_VROR(b ^ c, 12);                      \
-        a += b + (y); d = B2S_VROR(d ^ a, 8);                       \
-        c += d;       b = B2S_VROR(b ^ c, 7);                       \
-    } while (0)
-
-static __attribute__((unused)) uint32_t b2s_load32(const uint8_t *p)
+static uint32_t b2s_load32(const uint8_t *p)
 {
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
@@ -2771,149 +2763,147 @@ done:
     }
 }
 
-#define B2S_LANES 4
+typedef uint32_t b2s_v4 __attribute__((vector_size(16), may_alias));
+typedef uint32_t b2s_v4u __attribute__((vector_size(16), aligned(1), may_alias));
 
-static __attribute__((unused)) void b2s_many_core(const uint8_t *kpad, int keyLen,
-                          const uint8_t *const *msg, const intptr_t *len, intptr_t count,
-                          uint8_t *out)
-{
-    static const uint8_t zero[64];
-    b2s_v4 h[8];
-    const uint8_t *p[B2S_LANES];
-    intptr_t left[B2S_LANES], which[B2S_LANES], next = 0;
-    uint64_t t[B2S_LANES];
-    uint8_t pad[B2S_LANES][64];
-    int keyFirst[B2S_LANES], advance[B2S_LANES];
-    int l, i, active = 0;
-
-    for (l = 0; l < B2S_LANES; l++)
-        which[l] = -1;
-    for (;;) {
-        const uint8_t *blk[B2S_LANES];
-        b2s_v4 m[16], v[16], tlo, thi, fin;
-        int last[B2S_LANES];
-
-        /* idle lanes take the next messages */
-        for (l = 0; l < B2S_LANES; l++)
-            if (which[l] < 0 && next < count) {
-                which[l] = next;
-                p[l] = msg[next];
-                left[l] = len[next];
-                t[l] = 0;
-                for (i = 0; i < 8; i++)
-                    h[i][l] = b2s_iv[i];
-                h[0][l] ^= 0x01010000u ^ ((uint32_t)keyLen << 8) ^ 32;
-                keyFirst[l] = keyLen > 0;
-                next++;
-                active++;
-            }
-        if (active < 2)
-            break;
-        for (l = 0; l < B2S_LANES; l++) {
-            last[l] = 0;
-            advance[l] = 1;
-            if (which[l] < 0)
-                blk[l] = zero;
-            else if (keyFirst[l]) {
-                /* keyed: the key block first, the last one when the
-                   message is empty */
-                blk[l] = kpad;
-                t[l] += 64;
-                last[l] = left[l] == 0;
-                keyFirst[l] = 0;
-                advance[l] = 0;
-            } else if (left[l] > 64) {
-                blk[l] = p[l];
-                t[l] += 64;
-            } else {
-                for (i = 0; i < 64; i++)
-                    pad[l][i] = i < left[l] ? p[l][i] : 0;
-                blk[l] = pad[l];
-                t[l] += left[l];
-                last[l] = 1;
-            }
-        }
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        /* four words of each lane, then a 4x4 transpose: word i of every
-           lane in m[i] (clang spells gcc's __builtin_shuffle its own way) */
+/* clang spells gcc's __builtin_shuffle its own way */
 #if defined(__clang__)
 #define B2S_SHUF(a, b, i0, i1, i2, i3) __builtin_shufflevector(a, b, i0, i1, i2, i3)
 #else
 #define B2S_SHUF(a, b, i0, i1, i2, i3) __builtin_shuffle(a, b, (b2s_v4){ i0, i1, i2, i3 })
 #endif
-        for (i = 0; i < 16; i += 4) {
-            typedef b2s_v4 b2s_v4u __attribute__((aligned(1), may_alias));
-            const b2s_v4 r0 = *(const b2s_v4u *)(blk[0] + 4 * i);
-            const b2s_v4 r1 = *(const b2s_v4u *)(blk[1] + 4 * i);
-            const b2s_v4 r2 = *(const b2s_v4u *)(blk[2] + 4 * i);
-            const b2s_v4 r3 = *(const b2s_v4u *)(blk[3] + 4 * i);
-            const b2s_v4 t0 = B2S_SHUF(r0, r1, 0, 4, 1, 5);
-            const b2s_v4 t1 = B2S_SHUF(r2, r3, 0, 4, 1, 5);
-            const b2s_v4 t2 = B2S_SHUF(r0, r1, 2, 6, 3, 7);
-            const b2s_v4 t3 = B2S_SHUF(r2, r3, 2, 6, 3, 7);
-            m[i] = B2S_SHUF(t0, t1, 0, 1, 4, 5);
-            m[i + 1] = B2S_SHUF(t0, t1, 2, 3, 6, 7);
-            m[i + 2] = B2S_SHUF(t2, t3, 0, 1, 4, 5);
-            m[i + 3] = B2S_SHUF(t2, t3, 2, 3, 6, 7);
-        }
-#else
-        for (i = 0; i < 16; i++)
-            m[i] = (b2s_v4){ b2s_load32(blk[0] + 4 * i), b2s_load32(blk[1] + 4 * i),
-                             b2s_load32(blk[2] + 4 * i), b2s_load32(blk[3] + 4 * i) };
+
+/* four words of each lane, then a 4x4 transpose (every target is little
+   endian) */
+#define B2S_LOAD4(m, blk, o)                                        \
+    do {                                                            \
+        const b2s_v4 r0 = *(const b2s_v4u *)((blk)[0] + (o));       \
+        const b2s_v4 r1 = *(const b2s_v4u *)((blk)[1] + (o));       \
+        const b2s_v4 r2 = *(const b2s_v4u *)((blk)[2] + (o));       \
+        const b2s_v4 r3 = *(const b2s_v4u *)((blk)[3] + (o));       \
+        const b2s_v4 t0 = B2S_SHUF(r0, r1, 0, 4, 1, 5);             \
+        const b2s_v4 t1 = B2S_SHUF(r2, r3, 0, 4, 1, 5);             \
+        const b2s_v4 t2 = B2S_SHUF(r0, r1, 2, 6, 3, 7);             \
+        const b2s_v4 t3 = B2S_SHUF(r2, r3, 2, 6, 3, 7);             \
+        (m)[0] = B2S_SHUF(t0, t1, 0, 1, 4, 5);                      \
+        (m)[1] = B2S_SHUF(t0, t1, 2, 3, 6, 7);                      \
+        (m)[2] = B2S_SHUF(t2, t3, 0, 1, 4, 5);                      \
+        (m)[3] = B2S_SHUF(t2, t3, 2, 3, 6, 7);                      \
+    } while (0)
+
+#if !defined(__i386__)
+#define B2S_NAME b2s_many_base
+#define B2S_ATTR
+#define B2S_LANES 4
+#define B2S_VEC b2s_v4
+#define B2S_LOAD B2S_LOAD4
+#define B2S_ROR16(x) (((x) >> 16) | ((x) << 16))
+#define B2S_ROR8(x) (((x) >> 8) | ((x) << 24))
+#include "sylzc_b2s.h"
 #endif
-        tlo = (b2s_v4){ (uint32_t)t[0], (uint32_t)t[1], (uint32_t)t[2], (uint32_t)t[3] };
-        thi = (b2s_v4){ (uint32_t)(t[0] >> 32), (uint32_t)(t[1] >> 32),
-                        (uint32_t)(t[2] >> 32), (uint32_t)(t[3] >> 32) };
-        fin = (b2s_v4){ last[0] ? ~0u : 0, last[1] ? ~0u : 0, last[2] ? ~0u : 0, last[3] ? ~0u : 0 };
-        for (i = 0; i < 8; i++) {
-            v[i] = h[i];
-            v[i + 8] = (b2s_v4){ b2s_iv[i], b2s_iv[i], b2s_iv[i], b2s_iv[i] };
-        }
-        v[12] ^= tlo;
-        v[13] ^= thi;
-        v[14] ^= fin;
-#define B2S_VROUND(r)                                                                         \
-        B2S_VG(v[0], v[4], v[8],  v[12], m[b2s_sigma[r][0]],  m[b2s_sigma[r][1]]);            \
-        B2S_VG(v[1], v[5], v[9],  v[13], m[b2s_sigma[r][2]],  m[b2s_sigma[r][3]]);            \
-        B2S_VG(v[2], v[6], v[10], v[14], m[b2s_sigma[r][4]],  m[b2s_sigma[r][5]]);            \
-        B2S_VG(v[3], v[7], v[11], v[15], m[b2s_sigma[r][6]],  m[b2s_sigma[r][7]]);            \
-        B2S_VG(v[0], v[5], v[10], v[15], m[b2s_sigma[r][8]],  m[b2s_sigma[r][9]]);            \
-        B2S_VG(v[1], v[6], v[11], v[12], m[b2s_sigma[r][10]], m[b2s_sigma[r][11]]);           \
-        B2S_VG(v[2], v[7], v[8],  v[13], m[b2s_sigma[r][12]], m[b2s_sigma[r][13]]);           \
-        B2S_VG(v[3], v[4], v[9],  v[14], m[b2s_sigma[r][14]], m[b2s_sigma[r][15]]);
-        B2S_VROUND(0) B2S_VROUND(1) B2S_VROUND(2) B2S_VROUND(3) B2S_VROUND(4)
-        B2S_VROUND(5) B2S_VROUND(6) B2S_VROUND(7) B2S_VROUND(8) B2S_VROUND(9)
-#undef B2S_VROUND
-        for (i = 0; i < 8; i++)
-            h[i] ^= v[i] ^ v[i + 8];
-        for (l = 0; l < B2S_LANES; l++) {
-            if (which[l] < 0)
-                continue;
-            if (last[l]) {
-                uint8_t *o = out + 32 * which[l];
-                for (i = 0; i < 8; i++) {
-                    uint32_t w = h[i][l];
-                    o[4 * i] = (uint8_t)w;
-                    o[4 * i + 1] = (uint8_t)(w >> 8);
-                    o[4 * i + 2] = (uint8_t)(w >> 16);
-                    o[4 * i + 3] = (uint8_t)(w >> 24);
-                }
-                which[l] = -1;
-                active--;
-            } else if (advance[l]) {
-                p[l] += 64;
-                left[l] -= 64;
-            }
+
+/* The faster ones. On Windows x86-64 gcc keeps the stack 16-aligned and
+   still writes 32-byte vectors to it with aligned moves (gcc bug 54412):
+   build-c.sh has the assembler make them unaligned ones and says so with
+   SYLZC_WIN64_AVX2; without that, no eight lanes there. */
+#if (defined(__x86_64__) || defined(__i386__)) && !defined(__clang__)
+#define B2S_X86
+#if !defined(_WIN64) || defined(SYLZC_WIN64_AVX2)
+#define B2S_AVX2
+#endif
+
+typedef uint8_t b2s_b16 __attribute__((vector_size(16), may_alias));
+#define B2S_NAME b2s_many_ssse3
+#ifdef __i386__
+#define B2S_ATTR __attribute__((target("ssse3"), force_align_arg_pointer, noinline))
+#else
+#define B2S_ATTR __attribute__((target("ssse3"), noinline))
+#endif
+#define B2S_LANES 4
+#define B2S_VEC b2s_v4
+#define B2S_LOAD B2S_LOAD4
+#define B2S_ROR16(x) ((b2s_v4)__builtin_shuffle((b2s_b16)(x), \
+    (b2s_b16){ 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13 }))
+#define B2S_ROR8(x) ((b2s_v4)__builtin_shuffle((b2s_b16)(x), \
+    (b2s_b16){ 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12 }))
+#include "sylzc_b2s.h"
+
+#ifdef B2S_AVX2
+typedef uint32_t b2s_v8 __attribute__((vector_size(32), may_alias));
+typedef uint32_t b2s_v8u __attribute__((vector_size(32), aligned(1), may_alias));
+typedef uint8_t b2s_b32 __attribute__((vector_size(32), may_alias));
+#define B2S_SHUF8(a, b, i0, i1, i2, i3, i4, i5, i6, i7) \
+    __builtin_shuffle(a, b, (b2s_v8){ i0, i1, i2, i3, i4, i5, i6, i7 })
+/* lanes q..q+3: their words 0-3 and 4-7 in 4x4 transposes, side by side */
+#define B2S_HALF8(x, blk, o, q)                                     \
+    do {                                                            \
+        const b2s_v8 r0 = *(const b2s_v8u *)((blk)[(q)] + (o));     \
+        const b2s_v8 r1 = *(const b2s_v8u *)((blk)[(q) + 1] + (o)); \
+        const b2s_v8 r2 = *(const b2s_v8u *)((blk)[(q) + 2] + (o)); \
+        const b2s_v8 r3 = *(const b2s_v8u *)((blk)[(q) + 3] + (o)); \
+        const b2s_v8 t0 = B2S_SHUF8(r0, r1, 0, 8, 1, 9, 4, 12, 5, 13);    \
+        const b2s_v8 t1 = B2S_SHUF8(r2, r3, 0, 8, 1, 9, 4, 12, 5, 13);    \
+        const b2s_v8 t2 = B2S_SHUF8(r0, r1, 2, 10, 3, 11, 6, 14, 7, 15);  \
+        const b2s_v8 t3 = B2S_SHUF8(r2, r3, 2, 10, 3, 11, 6, 14, 7, 15);  \
+        (x)[0] = B2S_SHUF8(t0, t1, 0, 1, 8, 9, 4, 5, 12, 13);       \
+        (x)[1] = B2S_SHUF8(t0, t1, 2, 3, 10, 11, 6, 7, 14, 15);     \
+        (x)[2] = B2S_SHUF8(t2, t3, 0, 1, 8, 9, 4, 5, 12, 13);       \
+        (x)[3] = B2S_SHUF8(t2, t3, 2, 3, 10, 11, 6, 7, 14, 15);     \
+    } while (0)
+#define B2S_LOAD8(m, blk, o)                                        \
+    do {                                                            \
+        b2s_v8 lo[4], hi[4];                                        \
+        int j;                                                      \
+        B2S_HALF8(lo, blk, o, 0);                                   \
+        B2S_HALF8(hi, blk, o, 4);                                   \
+        for (j = 0; j < 4; j++) {                                   \
+            (m)[j] = B2S_SHUF8(lo[j], hi[j], 0, 1, 2, 3, 8, 9, 10, 11);         \
+            (m)[j + 4] = B2S_SHUF8(lo[j], hi[j], 4, 5, 6, 7, 12, 13, 14, 15);   \
+        }                                                           \
+    } while (0)
+
+#define B2S_NAME b2s_many_avx2
+#ifdef __i386__
+#define B2S_ATTR __attribute__((target("avx2"), force_align_arg_pointer, noinline))
+#else
+#define B2S_ATTR __attribute__((target("avx2"), noinline))
+#endif
+#define B2S_LANES 8
+#define B2S_VEC b2s_v8
+#define B2S_LOAD B2S_LOAD8
+#define B2S_ROR16(x) ((b2s_v8)__builtin_shuffle((b2s_b32)(x), \
+    (b2s_b32){ 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, \
+               18, 19, 16, 17, 22, 23, 20, 21, 26, 27, 24, 25, 30, 31, 28, 29 }))
+#define B2S_ROR8(x) ((b2s_v8)__builtin_shuffle((b2s_b32)(x), \
+    (b2s_b32){ 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12, \
+               17, 18, 19, 16, 21, 22, 23, 20, 25, 26, 27, 24, 29, 30, 31, 28 }))
+#include "sylzc_b2s.h"
+#endif
+#endif
+
+/* the widest this CPU has: 0 the baseline, 1 SSSE3, 2 AVX2 (which also
+   needs the system to save the wide registers: xgetbv) */
+int sylzc_blake2s_best(void)
+{
+#ifdef B2S_X86
+    unsigned a, b, c, d;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & (1u << 9)))
+        return 0;
+#ifdef B2S_AVX2
+    if ((c & (3u << 27)) == (3u << 27)) {   /* OSXSAVE, AVX */
+        unsigned xlo, xhi;
+        __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(xlo), "=d"(xhi) : "c"(0));
+        if ((xlo & 6) == 6 && __get_cpuid_max(0, 0) >= 7) {
+            __cpuid_count(7, 0, a, b, c, d);
+            if (b & (1u << 5))
+                return 2;
         }
     }
-    /* a lane still busy (no more messages to share the vectors with) */
-    for (l = 0; l < B2S_LANES; l++)
-        if (which[l] >= 0) {
-            uint32_t hs[8];
-            for (i = 0; i < 8; i++)
-                hs[i] = h[i][l];
-            b2s_finish(hs, t[l], keyFirst[l] ? kpad : 0, p[l], left[l], out + 32 * which[l]);
-        }
+#endif
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 #if defined(__i386__)
@@ -2935,18 +2925,30 @@ static void b2s_many_one(const uint8_t *kpad, int keyLen, const uint8_t *const *
 }
 #endif
 
-/* key: keyLen (0..32) bytes; with none, plain BLAKE2s-256 */
+/* key: keyLen (0..32) bytes; with none, plain BLAKE2s-256.
+   simd: at most sylzc_blake2s_best() */
 void sylzc_blake2s_many(const uint8_t *key, int keyLen, const uint8_t *const *msg,
-                        const intptr_t *len, intptr_t count, uint8_t *out)
+                        const intptr_t *len, intptr_t count, uint8_t *out, int simd)
 {
     uint8_t kpad[64];
     int i;
     for (i = 0; i < 64; i++)
         kpad[i] = i < keyLen ? key[i] : 0;
+    (void)simd;
+#ifdef B2S_AVX2
+    if (simd >= 2)
+        b2s_many_avx2(kpad, keyLen, msg, len, count, out);
+    else
+#endif
+#ifdef B2S_X86
+    if (simd == 1)
+        b2s_many_ssse3(kpad, keyLen, msg, len, count, out);
+    else
+#endif
 #if defined(__i386__)
     b2s_many_one(kpad, keyLen, msg, len, count, out);
 #else
-    b2s_many_core(kpad, keyLen, msg, len, count, out);
+    b2s_many_base(kpad, keyLen, msg, len, count, out);
 #endif
     for (i = 0; i < 64; i++)
         ((volatile uint8_t *)kpad)[i] = 0;

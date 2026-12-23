@@ -5,7 +5,7 @@
   through the sylz unit) unless SYLZ_PUREPASCAL; the Pascal one below is
   the reference, and tests/sycdedup checks that both agree. Measured on
   silesia.tar (x86_64): Pascal ~160 MB/s, C (see NOTES.md). Blake2sMany
-  hashes four messages at a time in vector lanes (C). }
+  hashes four or eight messages at a time in vector lanes (C). }
 unit blake2s;
 
 {$mode objfpc}{$H+}
@@ -42,7 +42,7 @@ procedure Blake2s256(p: PByte; n: SizeInt; out digest: TBlake2sDigest);
 { the same, keyed }
 procedure Blake2s256Key(key: PByte; keyLen: Integer; p: PByte; n: SizeInt; out digest: TBlake2sDigest);
 { the hashes of count messages (msg[k], len[k]) into digests[k]: in C,
-  four at a time in vector lanes; the same as Blake2s256 on each }
+  four or eight at a time in vector lanes; the same as Blake2s256 on each }
 procedure Blake2sMany(msg: PPByte; len: PSizeInt; count: SizeInt; digests: PByte);
 { the same, keyed }
 procedure Blake2sManyKey(key: PByte; keyLen: Integer; msg: PPByte; len: PSizeInt;
@@ -51,6 +51,13 @@ procedure Blake2sManyKey(key: PByte; keyLen: Integer; msg: PPByte; len: PSizeInt
 var
   { the C block function (when built in); False: the Pascal one }
   Blake2sUseC: Boolean = {$ifdef SYLZ_PUREPASCAL}False{$else}True{$endif};
+  { with it, what Blake2sMany's lanes use: 0 the baseline (SSE2, NEON; on
+    32-bit x86 one message at a time), 1 SSSE3, 2 AVX2 (eight lanes); set at
+    startup to Blake2sBest, never to be set above it }
+  Blake2sSimd: Integer = 0;
+
+{ the widest this CPU (and this build) has }
+function Blake2sBest: Integer;
 
 implementation
 
@@ -58,7 +65,8 @@ implementation
 procedure sylzc_blake2s_blocks(h: PUInt32; p: PByte; n: SizeInt; t: PUInt64; last: LongInt);
   cdecl; external name 'sylzc_blake2s_blocks';
 procedure sylzc_blake2s_many(key: PByte; keyLen: LongInt; msg: PPByte; len: PSizeInt;
-  count: SizeInt; digests: PByte); cdecl; external name 'sylzc_blake2s_many';
+  count: SizeInt; digests: PByte; simd: LongInt); cdecl; external name 'sylzc_blake2s_many';
+function sylzc_blake2s_best: LongInt; cdecl; external name 'sylzc_blake2s_best';
 {$endif}
 
 const
@@ -266,7 +274,7 @@ begin
 {$ifndef SYLZ_PUREPASCAL}
   if Blake2sUseC then
   begin
-    sylzc_blake2s_many(key, keyLen, msg, len, count, digests);
+    sylzc_blake2s_many(key, keyLen, msg, len, count, digests, Blake2sSimd);
     Exit;
   end;
 {$endif}
@@ -279,4 +287,15 @@ begin
   Blake2sManyKey(nil, 0, msg, len, count, digests);
 end;
 
+function Blake2sBest: Integer;
+begin
+{$ifndef SYLZ_PUREPASCAL}
+  Result := sylzc_blake2s_best;
+{$else}
+  Result := 0;
+{$endif}
+end;
+
+initialization
+  Blake2sSimd := Blake2sBest;
 end.

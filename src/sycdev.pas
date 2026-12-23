@@ -529,6 +529,7 @@ procedure PathAgreement(const data: TBytes; n: SizeInt);
 var
   d1, d2: TBlake2sDigest;
   i, len, at, a, b, half: SizeInt;
+  simd: Integer;
   c: UInt32;
   ok, okHw: Boolean;
   prm: TCdcParams;
@@ -536,9 +537,9 @@ var
   nonce: TNonce24;
   t1, t2: TTag16;
   w1, w2: TBytes;
-  msg: array[0..6] of PByte;
-  lens: array[0..6] of SizeInt;
-  many: array[0..6] of TBlake2sDigest;
+  msg: array[0..18] of PByte;
+  lens: array[0..18] of SizeInt;
+  many: array[0..18] of TBlake2sDigest;
 begin
   ok := True;
   okHw := True;
@@ -575,19 +576,24 @@ begin
     Blake2s256(@data[at], len, d2);
     ok := ok and (CompareByte(d1, d2, SizeOf(d1)) = 0);
   end;
-  { several messages at once (the archive's fragments), against one at a time }
-  for i := 0 to 6 do
+  { several messages at once (the archive's fragments), against one at a time,
+    in every width the CPU has }
+  for simd := 0 to Blake2sBest do
   begin
-    lens[i] := Rnd mod 20000;
-    msg[i] := @data[Rnd mod (n - lens[i])];
-  end;
-  Blake2sUseC := True;
-  Blake2sMany(@msg[0], @lens[0], 7, @many[0]);
-  Blake2sUseC := False;
-  for i := 0 to 6 do
-  begin
-    Blake2s256(msg[i], lens[i], d2);
-    ok := ok and (CompareByte(many[i], d2, SizeOf(d2)) = 0);
+    Blake2sSimd := simd;
+    for i := 0 to High(msg) do
+    begin
+      lens[i] := Rnd mod 20000;
+      msg[i] := @data[Rnd mod (n - lens[i])];
+    end;
+    Blake2sUseC := True;
+    Blake2sMany(@msg[0], @lens[0], Length(msg), @many[0]);
+    Blake2sUseC := False;
+    for i := 0 to High(msg) do
+    begin
+      Blake2s256(msg[i], lens[i], d2);
+      ok := ok and (CompareByte(many[i], d2, SizeOf(d2)) = 0);
+    end;
   end;
   Check(ok, 'BLAKE2s: C (one message, and several in lanes) and Pascal agree');
 
@@ -867,7 +873,7 @@ var
   text, binary, runs, noise, tiny: TBytes;
   keep: array[0..8] of Boolean;
   flags: Integer;
-  p: Integer;
+  p, keepSimd: Integer;
   paths: TPathSets;
   what: string;
 begin
@@ -880,6 +886,7 @@ begin
   keep[6] := CrcUseC;
   keep[7] := HufPreferC;
   keep[8] := CrcUseHw;
+  keepSimd := Blake2sSimd;
   stPassed := 0;
   stFailed := 0;
   stPrefix := '';
@@ -934,6 +941,7 @@ begin
     CrcUseC := keep[6];
     HufPreferC := keep[7];
     CrcUseHw := keep[8];
+    Blake2sSimd := keepSimd;
     Phase('s: a stream and an archive');
     CommandsCase(text, binary, 300000, 160000);
   finally
@@ -946,6 +954,7 @@ begin
     CrcUseC := keep[6];
     HufPreferC := keep[7];
     CrcUseHw := keep[8];
+    Blake2sSimd := keepSimd;
     stPrefix := '';
   end;
 end;

@@ -46,6 +46,7 @@ has no sylz counterpart.
 - `src/syc.pas` — the CLI's entry; `src/syccli.pas` — options and help;
   `src/sycstream.pas` — `c`/`d`/`t` on `.sylz` streams;
   `src/sycblocks.pas` — CRC-32, errors/exit codes, the block pipeline
+- `src/sylzc.c`, `src/sylzc_b2s.h` — the C parts of all of them
 - `src/blake2s.pas`, `src/syccdc.pas` — the archive's fragment hash and
   cutter; `tests/sycdedup.pas` tests them, `tools/syc_cdc_ref.py` is the
   reference written from the wiki's spec
@@ -68,6 +69,35 @@ has no sylz counterpart.
 Test data lives outside the repo, in `/mnt/IA_LAB/agentes/syc/`
 (`silesia/`, `silesia.tar`, `mixed/` + `mixed.tar` (the table's training
 mix), and `lzbench/` built from source).
+
+## BLAKE2s in wider lanes (2026-12-23)
+
+The fragments' hash was the next cost of an archive. `Blake2sMany`'s loop
+moved to `src/sylzc_b2s.h`, included once per width: the four lanes of
+before (SSE2, NEON), four with SSSE3 (rotations by 16 and 8 as byte
+shuffles) and eight with AVX2. `Blake2sBest` asks cpuid (and xgetbv: the
+system must save the wide registers); `Blake2sSimd` holds the choice, 0
+under `--paths c`. The same hashes, the same archives.
+
+MB/s of 64 KiB messages, one core (sycdedup, load ~10):
+
+| | baseline | SSSE3 | AVX2 |
+|---|---|---|---|
+| linux-x86_64 | 853 | 964 | 1798 |
+| win64 (wine) | 756 | 1023 | 2016 |
+| linux-i386 | 315 (one message at a time) | 821 | 1415 |
+| win32 (wine) | 323 (the same) | 821 | 1386 |
+
+silesia/, -t 1 -1, CPU 26: `t` 570 -> 890 MB/s, `a` 189 -> 218 MB/s.
+
+- A hashing task takes 16 fragments, not 8: with 8, lanes idle as soon as
+  the shorter ones end (`a` 210 -> 218 MB/s; 32 is no better).
+- Windows x86-64: gcc spills 32-byte vectors to a stack that is only
+  16-aligned with aligned moves (gcc bug 54412), a crash now and then.
+  build-c.sh has the assembler write them as unaligned
+  (`-muse-unaligned-vector-move`, binutils 2.38) and defines
+  SYLZC_WIN64_AVX2; with an older assembler that build stops at SSSE3.
+- i386: FPC aligns the stack to 4 bytes, so both functions realign it.
 
 ## CRC-32 by the CPU (2026-12-23)
 
