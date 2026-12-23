@@ -399,6 +399,7 @@ type
     cur: TBatch;                 { the one being hashed }
     reader: TThread;
     fullEv, freeEv: array[0..NUM_BATCHES - 1] of PRTLEvent;
+    batchBytes: Int64;           { bytes of the batches stored: totalIn at the end }
     readError: string;           { the reader thread's exception, if any }
     { the reader's place: the next entry, the open file, its buffer }
     rdEntry: SizeInt;
@@ -424,6 +425,7 @@ type
     procedure HashOne(i: SizeInt);
     procedure FillBatch(b: TBatch);
     procedure StoreBatch(b: TBatch);
+    procedure CheckStored;
     procedure ReadAll;
     procedure WriteIndexAndCommit(vstart: Int64);
   end;
@@ -640,7 +642,7 @@ begin
   begin
     WriteU32(fout, UInt32(job.n) or $80000000);
     WriteU32(fout, job.crc);
-    fout.WriteBuffer(job.raw^, job.n);
+    fout.WriteBuffer(job.payload^, job.n);
     idx.blocks[nBlocks].bytes := BLOCKHDR_SIZE + job.n;
   end;
   idx.blocks[nBlocks].frags := blockFrags[blocksWritten];
@@ -669,6 +671,7 @@ begin
   slot := blocksSubmitted mod pipe.Slots;
   if blocksSubmitted >= pipe.Slots then
     WriteSlot(slot);
+  pipe.TakeRaw(slot);
 end;
 
 procedure TAdder.AddRef(entry: SizeInt; frag: Int64);
@@ -844,6 +847,7 @@ var
   i: SizeInt;
 begin
   cur := b;
+  Inc(batchBytes, b.len);
   pool.Run((b.n + HASH_GROUP - 1) div HASH_GROUP, @HashOne);
   for i := 0 to b.n - 1 do
     Fragment(@b.data[b.frags[i].off], b.frags[i].len, b.hash[i], b.frags[i].entry);
@@ -889,18 +893,29 @@ begin
   until b.last;
 end;
 
+{ before the version is committed: every byte read is in it }
+procedure TAdder.CheckStored;
+begin
+  if batchBytes <> totalIn then
+    Fail(EXIT_FATAL, Format('internal error: %d bytes read but %d stored '
+      + '(the archive is left as it was); please report it', [totalIn, batchBytes]));
+end;
+
 { every file's data: cut, hashed, stored }
 procedure TAdder.ReadAll;
 var
   i, k: Integer;
   b: TBatch;
+  last: Boolean;
 begin
   SetLength(rdBuf, 4 * prm.maxSize);
+  { one thread fills and stores the same one }
   for i := 0 to NUM_BATCHES - 1 do
-  begin
-    batches[i] := TBatch.Create;
-    SetLength(batches[i].data, BATCH_SIZE);
-  end;
+    if (i = 0) or (opts.threads > 1) then
+    begin
+      batches[i] := TBatch.Create;
+      SetLength(batches[i].data, BATCH_SIZE);
+    end;
   rdEntry := 0;
   if opts.threads = 1 then
   begin
@@ -909,6 +924,7 @@ begin
       FillBatch(batches[0]);
       StoreBatch(batches[0]);
     until batches[0].last;
+    CheckStored;
     Exit;
   end;
   for i := 0 to NUM_BATCHES - 1 do
@@ -925,12 +941,18 @@ begin
     if readError <> '' then
       Fail(EXIT_FATAL, readError);
     StoreBatch(b);
-    if not b.last then
+    { looked at before the batch goes back: the reader may fill it again at
+      once, with the end of the files, and set b.last. Read afterwards (syc
+      0.3.4 to 1.0.0), that ended the loop with batches still to store: an
+      archive without their data, whose index syc then refused }
+    last := b.last;
+    if not last then
       RTLEventSetEvent(freeEv[k]);
     k := (k + 1) mod NUM_BATCHES;
-  until b.last;
+  until last;
   reader.WaitFor;
   FreeAndNil(reader);
+  CheckStored;
 end;
 
 procedure TAdder.WriteIndexAndCommit(vstart: Int64);
@@ -1517,7 +1539,7 @@ begin
      or ((packedField and $80000000 <> 0) and (payLen <> rawLen))
      or (enc and (PUInt32(@w[8])^ <> 0)) then
     Corrupt(Format('the block at offset %d does not match the index', [blk^.pos]));
-  job.Reserve(rawLen, payLen);
+  job.ReservePayload(payLen);
   at := blk^.pos + BLOCKHDR_SIZE;
   if enc then
   begin
@@ -1958,14 +1980,14 @@ begin
 
       a.blockSize := SizeInt(opts.blockMiB) shl 20;
       a.pipe := TPipeline.Create(opts.threads, False, opts.level, a.opts.flags);
-      for i := 0 to a.pipe.Slots - 1 do
-        a.pipe.jobs[i].Reserve(a.blockSize, SylzBound(a.blockSize));
+      a.pipe.Reserve(a.blockSize);
       if a.enc then
       begin
         a.pipe.SetPre(nil, True);
         a.pipe.SetPost(@a.sealer.SealJob);
       end;
       a.slot := 0;
+      a.pipe.TakeRaw(0);
       a.pool := TTaskPool.Create(opts.threads);
       SetLength(a.refCount, a.count);
       total := 0;
@@ -2442,6 +2464,7 @@ var
       a.Corrupt(Format('the block at offset %d: corrupt data or checksum mismatch', [blk^.pos]));
     if job.failed <> 0 then
       a.Corrupt(Format('fragment %d (block at offset %d): hash mismatch', [job.failed, blk^.pos]));
+    pipe.Recycle(s);
     Inc(checkedBytes, job.n);
     prog.Add(job.n);
     Inc(done);
@@ -2512,8 +2535,8 @@ type
   end;
 
   { Files are written in path order. The blocks they need, in that order
-    (a block needed again later is decoded again: memory stays at 2N
-    blocks), are decoded ahead by the pipeline, each fragment's hash
+    (a block needed again later is decoded again: memory stays at the
+    pipeline's), are decoded ahead by the pipeline, each fragment's hash
     checked on the thread that decoded it. }
   TExtractor = class
     opts: TOptions;
@@ -2558,7 +2581,10 @@ begin
       Fail(EXIT_FATAL, 'internal error: blocks out of order');
     { the previous access's slot is free: the next block ahead goes in }
     if cur > 0 then
+    begin
+      pipe.Recycle((cur - 1) mod pipe.Slots);
       StartAccess(cur - 1 + pipe.Slots);
+    end;
     s := cur mod pipe.Slots;
     pipe.Finish(s);
     if (not pipe.jobs[s].ok) and (pipe.jobs[s].failed = -1) then

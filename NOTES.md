@@ -70,6 +70,34 @@ Test data lives outside the repo, in `/mnt/IA_LAB/agentes/syc/`
 (`silesia/`, `silesia.tar`, `mixed/` + `mixed.tar` (the table's training
 mix), and `lzbench/` built from source).
 
+## The pipeline's memory (2026-12-23)
+
+TPipeline kept 2N slots, each with a raw buffer and a payload buffer of a
+block: 8 x 32 MiB with -t 4 on an archive. Now N + 2 slots with their
+payloads, N + 1 raw buffers that go round (a worker gives one back as soon
+as it has compressed it; decompressing, a job takes one when it starts and
+Recycle returns it after the write), a queue any idle worker takes from,
+and one codec context a worker. With one thread `a` also makes one reading
+batch, not three.
+
+Peak MiB, old -> new (best time of 2-3 runs the same within the noise,
+load ~25):
+
+| | a -1 | a -6 | x -6 | c -1 | d -1 |
+|---|---|---|---|---|---|
+| -t 1 | 86 -> 70 | 80 -> 65 | 27 -> 27 | 14 -> 14 | 10 -> 10 |
+| -t 2 | 188 -> 148 | 182 -> 139 | 96 -> 96 | 49 -> 37 | 31 -> 27 |
+| -t 4 | 327 -> 215 | 312 -> 210 | 179 -> 155 | 90 -> 57 | 55 -> 39 |
+| -t 8 | 482 -> 239 | 465 -> 332 | 278 -> 219 | 168 -> 93 | 102 -> 64 |
+
+- N + 4 slots or N + 2 raw buffers: 10-20% more memory, no faster.
+- Why a job cannot wait for ever: a started job has its payload buffer, so
+  it ends and frees its raw one whatever the main thread does (compress);
+  a job and a raw buffer are given to a worker together, in order, so the
+  oldest block always has one (decompress).
+- Ending: the workers are all told first. TThread.WaitFor looks every
+  100 ms, and one after another they took 0.1 s each.
+
 ## BLAKE2s in wider lanes (2026-12-23)
 
 The fragments' hash was the next cost of an archive. `Blake2sMany`'s loop

@@ -92,54 +92,87 @@ type
   end;
 
   { One block's work, done by a worker thread (or the main one with one
-    thread). Compress: raw[0..n) -> payload[0..c) and its crc. Decompress:
+    thread). Compress: raw[0..n) -> payload[0..c) and its crc; data that
+    does not shrink is copied there as it is, c = n. Decompress:
     payload (stored or a sylz block) -> raw[0..n), checked against sum. }
   TJob = class;
   { run by the job's thread after its block is done (and ok) }
   TJobPost = procedure(job: TJob) of object;
 
+  TRawBuf = record
+    p: PByte;
+    cap: SizeInt;
+  end;
+
   TJob = class
-    raw, payload: PByte;
-    rawCap, payCap: SizeInt;
+    raw, payload: PByte;   { raw: rawBuf's, while the job has one }
+    rawBuf: TRawBuf;
+    hasRaw: Boolean;
+    payCap: SizeInt;
+    slot: Integer;
     n, c, payLen: SizeInt;
     stored: Boolean;
     sum, crc: UInt32;
     ok: Boolean;
-    ctx: TSylzCtx;
-    dctx: TSylzDCtx;
+    noMemory: Boolean;
     post: TJobPost;
     pre: TJobPost;       { decompressing: run first (decryption); clears ok to stop }
     tag: Int64;          { the caller's: which block this is }
     failed: Int64;       { set by post: what it found wrong (0: nothing) }
     noCrc: Boolean;      { encrypted blocks: no CRC-32 (their tag checks them) }
     seal: array[0..39] of Byte;   { an encrypted block's nonce (24) and tag (16) }
-    constructor Create;
     destructor Destroy; override;
-    procedure Reserve(rawSize, paySize: SizeInt);
-    procedure DoCompress(level, flags: Integer);
-    procedure DoDecompress;
+    procedure ReservePayload(size: SizeInt);
+    procedure DoCompress(var ctx: TSylzCtx; level, flags: Integer);
+    procedure DoDecompress(var ctx: TSylzDCtx);
   end;
 
-  { A pipeline of 2N slots: slot k is worked on by thread k mod N, so each
-    thread takes its two slots in turn, while the main thread reads the
-    next blocks into free slots and writes finished ones in order. Workers
-    never wait for a whole batch, so they stay busy: with batches, the
-    decode threads worked in bursts of ~1 ms and their cores never left a
-    low clock (1.6 GHz against 2.7, measured). With one thread no worker
-    runs: the main thread does the jobs itself. }
+  { N worker threads and a ring of N + RING_EXTRA slots, which the main
+    thread uses in order (block b in slot b mod Slots): it fills the next one
+    and starts it, and writes the finished ones in the same order. The
+    workers take the started jobs first come, first served, whichever is
+    free. With one thread there is one slot and no worker: Start does the
+    job.
+
+    Memory: a block's raw data is most of it, and it is only needed until
+    it is compressed, or from when it starts to be decompressed until it
+    is written. So the slots do not own it: RAW_EXTRA + N buffers go round.
+    Compressing, TakeRaw gives the main thread one to fill, and the worker
+    gives it back once the payload is made; decompressing, a job starts
+    when a worker and a buffer are free, and Recycle gives it back once
+    its data was used. The payloads stay with the slots. }
   TPipeline = class;
 
   TWorker = class(TThread)
   public
     pipe: TPipeline;
-    index: Integer;
-    constructor Create(aPipe: TPipeline; aIndex: Integer);
+    job: TJob;             { what to do; nil when woken: end }
+    startEv: PRTLEvent;
+    ctx: TSylzCtx;
+    dctx: TSylzDCtx;
+    constructor Create(aPipe: TPipeline);
+    destructor Destroy; override;
     procedure Execute; override;
   end;
 
   TPipeline = class
+  private
+    lock: TRTLCriticalSection;
+    freeRaws: array of TRawBuf;        { the buffers no job has: nFree of them }
+    nFree: Integer;
+    rawEv: PRTLEvent;                  { a raw buffer came back }
+    idle: array of TWorker;
+    nIdle: Integer;
+    queue: array of Integer;           { slots started, not yet taken: a ring }
+    qHead, qLen: Integer;
+    ctx: TSylzCtx;                     { the main thread's, with one thread }
+    dctx: TSylzDCtx;
+    procedure GiveBack(job: TJob);     { its raw buffer; lock held }
+    procedure Dispatch;                { jobs to idle workers; lock held }
+    procedure RunJob(job: TJob; var c: TSylzCtx; var d: TSylzDCtx);
+  public
     jobs: array of TJob;
-    startEv, doneEv: array of PRTLEvent;
+    doneEv: array of PRTLEvent;
     busy: array of Boolean;            { started, not yet waited for }
     workers: array of TWorker;
     threads: Integer;
@@ -148,12 +181,15 @@ type
     constructor Create(aThreads: Integer; aDecompressing: Boolean; aLevel, aFlags: Integer);
     destructor Destroy; override;
     function Slots: Integer;
+    { compressing: the buffers, for blocks of up to rawSize }
+    procedure Reserve(rawSize: SizeInt);
     procedure SetPost(p: TJobPost);
     { pre hooks, and no CRC-32 (encrypted blocks) }
     procedure SetPre(p: TJobPost; aNoCrc: Boolean);
+    procedure TakeRaw(slot: Integer);  { compressing: a buffer for slot's next block }
     procedure Start(slot: Integer);    { slot's job is ready: work on it }
     procedure Finish(slot: Integer);   { wait until slot's job is done }
-    procedure RunJob(job: TJob);
+    procedure Recycle(slot: Integer);  { decompressing: slot's raw data was used }
   end;
 
   { A progress line on stderr, rewritten in place at most 5 times a second:
@@ -603,39 +639,42 @@ end;
 
 { ── the pipeline ───────────────────────────────────────────────────────── }
 
-constructor TJob.Create;
+const
+  { slots past one a thread: a finished block waiting for an earlier one to
+    be written, and one being written or filled }
+  RING_EXTRA = 2;
+  RAW_EXTRA  = 1;
+
+procedure Grow(var b: TRawBuf; size: SizeInt);
 begin
-  inherited Create;
-  SylzCtxInit(ctx);
-  SylzDCtxInit(dctx);
+  if size <= b.cap then
+    Exit;
+  FreeMem(b.p);
+  b.p := nil;
+  b.cap := 0;
+  b.p := GetMem(size);
+  b.cap := size;
 end;
 
 destructor TJob.Destroy;
 begin
-  SylzCtxFree(ctx);
-  SylzDCtxFree(dctx);
-  FreeMem(raw);
+  FreeMem(rawBuf.p);
   FreeMem(payload);
   inherited Destroy;
 end;
 
-procedure TJob.Reserve(rawSize, paySize: SizeInt);
+procedure TJob.ReservePayload(size: SizeInt);
 begin
-  if rawSize > rawCap then
-  begin
-    FreeMem(raw);
-    raw := GetMem(rawSize);
-    rawCap := rawSize;
-  end;
-  if paySize > payCap then
-  begin
-    FreeMem(payload);
-    payload := GetMem(paySize);
-    payCap := paySize;
-  end;
+  if size <= payCap then
+    Exit;
+  FreeMem(payload);
+  payload := nil;
+  payCap := 0;
+  payload := GetMem(size);
+  payCap := size;
 end;
 
-procedure TJob.DoCompress(level, flags: Integer);
+procedure TJob.DoCompress(var ctx: TSylzCtx; level, flags: Integer);
 begin
   if noCrc then
     crc := 0
@@ -643,13 +682,19 @@ begin
     crc := crc32(0, raw, n);
   c := SylzCompressEx(ctx, raw, n, payload, payCap, level, flags);
   ok := c >= 0;
+  if ok and (c >= n) then
+  begin
+    { stored: raw goes to another block before this one is written }
+    Move(raw^, payload^, n);
+    c := n;
+  end;
 end;
 
-procedure TJob.DoDecompress;
+procedure TJob.DoDecompress(var ctx: TSylzDCtx);
 begin
   if stored then
     Move(payload^, raw^, n)
-  else if SylzDecompressCtx(dctx, payload, payLen, raw, n) <> n then
+  else if SylzDecompressCtx(ctx, payload, payLen, raw, n) <> n then
   begin
     ok := False;
     Exit;
@@ -657,27 +702,43 @@ begin
   ok := noCrc or (crc32(0, raw, n) = sum);
 end;
 
-constructor TWorker.Create(aPipe: TPipeline; aIndex: Integer);
+constructor TWorker.Create(aPipe: TPipeline);
 begin
   pipe := aPipe;
-  index := aIndex;
+  startEv := RTLEventCreate;
+  SylzCtxInit(ctx);
+  SylzDCtxInit(dctx);
   inherited Create(False);
+end;
+
+destructor TWorker.Destroy;
+begin
+  inherited Destroy;
+  SylzCtxFree(ctx);
+  SylzDCtxFree(dctx);
+  RTLEventDestroy(startEv);
 end;
 
 procedure TWorker.Execute;
 var
   slot: Integer;
 begin
-  slot := index;
   while True do
   begin
-    RTLEventWaitFor(pipe.startEv[slot]);
-    if pipe.jobs[slot].n < 0 then
-      Break;   { no more blocks }
-    pipe.RunJob(pipe.jobs[slot]);
+    RTLEventWaitFor(startEv);
+    if job = nil then
+      Break;
+    pipe.RunJob(job, ctx, dctx);
+    slot := job.slot;
+    EnterCriticalSection(pipe.lock);
+    if not pipe.decompressing then
+      pipe.GiveBack(job);
+    job := nil;
+    pipe.idle[pipe.nIdle] := Self;
+    Inc(pipe.nIdle);
+    pipe.Dispatch;
+    LeaveCriticalSection(pipe.lock);
     RTLEventSetEvent(pipe.doneEv[slot]);
-    { this thread's other slot }
-    slot := (slot + pipe.threads) mod pipe.Slots;
   end;
 end;
 
@@ -686,83 +747,174 @@ var
   i: Integer;
 begin
   inherited Create;
+  InitCriticalSection(lock);
   threads := aThreads;
   decompressing := aDecompressing;
   level := aLevel;
   flags := aFlags;
+  SylzCtxInit(ctx);
+  SylzDCtxInit(dctx);
+  rawEv := RTLEventCreate;
   SetLength(jobs, Slots);
   SetLength(busy, Slots);
-  SetLength(startEv, Slots);
   SetLength(doneEv, Slots);
+  SetLength(queue, Slots);
   for i := 0 to Slots - 1 do
   begin
     jobs[i] := TJob.Create;
-    startEv[i] := RTLEventCreate;
+    jobs[i].slot := i;
     doneEv[i] := RTLEventCreate;
+  end;
+  { empty, grown when first used }
+  if threads > 1 then
+    nFree := threads + RAW_EXTRA
+  else
+    nFree := 1;
+  SetLength(freeRaws, nFree);
+  for i := 0 to nFree - 1 do
+  begin
+    freeRaws[i].p := nil;
+    freeRaws[i].cap := 0;
   end;
   if threads > 1 then
   begin
     SetLength(workers, threads);
+    SetLength(idle, threads);
     for i := 0 to threads - 1 do
-      workers[i] := TWorker.Create(Self, i);
+    begin
+      workers[i] := TWorker.Create(Self);
+      idle[i] := workers[i];
+      nIdle := i + 1;
+    end;
   end;
 end;
 
 destructor TPipeline.Destroy;
 var
-  i, slot: Integer;
+  i, n, ended, made: Integer;
 begin
-  { let the jobs still running end (an error stops the main thread early),
-    then each worker waits on one of its two slots: end both }
-  for i := 0 to High(busy) do
-    if busy[i] then
-      Finish(i);
-  for i := 0 to High(workers) do
-    for slot in [i, i + threads] do
-    begin
-      jobs[slot].n := -1;
-      RTLEventSetEvent(startEv[slot]);
-    end;
-  for i := 0 to High(workers) do
+  ended := 0;
+  { all, but if one could not be made }
+  made := 0;
+  while (made < Length(workers)) and (workers[made] <> nil) do
+    Inc(made);
+  { an error can stop the main thread early: the jobs no worker took are
+    dropped, those running end, and then every worker }
+  EnterCriticalSection(lock);
+  qLen := 0;
+  LeaveCriticalSection(lock);
+  { ending is told to all of them first: TThread.WaitFor looks every
+    100 ms, so one at a time they took that long each. A worker with a job
+    is told once it is idle again. }
+  repeat
+    EnterCriticalSection(lock);
+    for i := 0 to nIdle - 1 do
+      RTLEventSetEvent(idle[i].startEv);
+    n := nIdle;
+    nIdle := 0;
+    Inc(ended, n);
+    LeaveCriticalSection(lock);
+    if ended >= made then
+      Break;
+    if n = 0 then
+      Sleep(1);
+  until False;
+  for i := 0 to made - 1 do
   begin
     workers[i].WaitFor;
     workers[i].Free;
   end;
-  for i := 0 to Slots - 1 do
+  for i := 0 to High(jobs) do
   begin
     jobs[i].Free;
-    RTLEventDestroy(startEv[i]);
     RTLEventDestroy(doneEv[i]);
   end;
+  for i := 0 to nFree - 1 do
+    FreeMem(freeRaws[i].p);
+  RTLEventDestroy(rawEv);
+  SylzCtxFree(ctx);
+  SylzDCtxFree(dctx);
+  DoneCriticalSection(lock);
   inherited Destroy;
 end;
 
 function TPipeline.Slots: Integer;
 begin
   if threads > 1 then
-    Result := 2 * threads
+    Result := threads + RING_EXTRA
   else
     Result := 1;
 end;
 
-procedure TPipeline.RunJob(job: TJob);
+procedure TPipeline.Reserve(rawSize: SizeInt);
+var
+  i: Integer;
 begin
+  for i := 0 to nFree - 1 do
+    Grow(freeRaws[i], rawSize);
+  for i := 0 to High(jobs) do
+    jobs[i].ReservePayload(SylzBound(rawSize));
+end;
+
+procedure TPipeline.GiveBack(job: TJob);
+begin
+  if not job.hasRaw then
+    Exit;
+  freeRaws[nFree] := job.rawBuf;
+  Inc(nFree);
+  job.hasRaw := False;
+  job.raw := nil;
+  job.rawBuf.p := nil;
+  job.rawBuf.cap := 0;
+  RTLEventSetEvent(rawEv);
+end;
+
+procedure TPipeline.Dispatch;
+var
+  job: TJob;
+begin
+  while (qLen > 0) and (nIdle > 0) and (not decompressing or (nFree > 0)) do
+  begin
+    job := jobs[queue[qHead]];
+    qHead := (qHead + 1) mod Length(queue);
+    Dec(qLen);
+    if decompressing then
+    begin
+      Dec(nFree);
+      job.rawBuf := freeRaws[nFree];
+      job.hasRaw := True;
+    end;
+    Dec(nIdle);
+    idle[nIdle].job := job;
+    RTLEventSetEvent(idle[nIdle].startEv);
+  end;
+end;
+
+procedure TPipeline.RunJob(job: TJob; var c: TSylzCtx; var d: TSylzDCtx);
+begin
+  job.noMemory := False;
   try
     job.failed := 0;
     if decompressing then
     begin
+      Grow(job.rawBuf, job.n);
+      job.raw := job.rawBuf.p;
       job.ok := True;
       if Assigned(job.pre) then
         job.pre(job);
       if job.ok then
-        job.DoDecompress;
+        job.DoDecompress(d);
     end
     else
-      job.DoCompress(level, flags);
+      job.DoCompress(c, level, flags);
     if job.ok and Assigned(job.post) then
       job.post(job);
   except
-    job.ok := False;   { out of memory }
+    on E: Exception do
+    begin
+      job.ok := False;
+      job.noMemory := E is EOutOfMemory;
+    end;
   end;
 end;
 
@@ -1030,15 +1182,44 @@ begin
     raise EOutOfMemory.Create('out of memory');
 end;
 
+procedure TPipeline.TakeRaw(slot: Integer);
+var
+  job: TJob;
+begin
+  job := jobs[slot];
+  { every started job has its payload buffer, so it ends and gives its raw
+    one back whatever the main thread does: the wait is always short }
+  EnterCriticalSection(lock);
+  while nFree = 0 do
+  begin
+    LeaveCriticalSection(lock);
+    RTLEventWaitFor(rawEv);
+    EnterCriticalSection(lock);
+  end;
+  Dec(nFree);
+  job.rawBuf := freeRaws[nFree];
+  job.hasRaw := True;
+  job.raw := job.rawBuf.p;
+  LeaveCriticalSection(lock);
+end;
+
 procedure TPipeline.Start(slot: Integer);
 begin
   if threads > 1 then
   begin
     busy[slot] := True;
-    RTLEventSetEvent(startEv[slot]);
-  end
-  else
-    RunJob(jobs[slot]);
+    EnterCriticalSection(lock);
+    queue[(qHead + qLen) mod Length(queue)] := slot;
+    Inc(qLen);
+    Dispatch;
+    LeaveCriticalSection(lock);
+    Exit;
+  end;
+  if decompressing then
+    TakeRaw(slot);
+  RunJob(jobs[slot], ctx, dctx);
+  if not decompressing then
+    GiveBack(jobs[slot]);
 end;
 
 procedure TPipeline.Finish(slot: Integer);
@@ -1048,6 +1229,16 @@ begin
     RTLEventWaitFor(doneEv[slot]);
     busy[slot] := False;
   end;
+  if jobs[slot].noMemory then
+    raise EOutOfMemory.Create('out of memory');
+end;
+
+procedure TPipeline.Recycle(slot: Integer);
+begin
+  EnterCriticalSection(lock);
+  GiveBack(jobs[slot]);
+  Dispatch;
+  LeaveCriticalSection(lock);
 end;
 
 initialization

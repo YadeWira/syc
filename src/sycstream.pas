@@ -126,7 +126,6 @@ var
   hdr, rec, pw, aad: TBytes;
   blockSize: SizeInt;
   blocks, b, slot: Int64;
-  i: Integer;
   eof, enc: Boolean;
   sealer: TStreamSealer;
   seal: array[0..SEAL_SIZE - 1] of Byte;
@@ -164,7 +163,7 @@ var
     begin
       WriteU32(fout, UInt32(job.n) or STORED_FLAG);
       WriteU32(fout, job.crc);
-      fout.WriteBuffer(job.raw^, job.n);
+      fout.WriteBuffer(job.payload^, job.n);
       Inc(written, 12 + job.n);
     end;
     Inc(total, job.n);
@@ -176,8 +175,7 @@ begin
   sealer := nil;
   pipe := TPipeline.Create(opts.threads, False, opts.level, opts.flags);
   try
-    for i := 0 to pipe.Slots - 1 do
-      pipe.jobs[i].Reserve(blockSize, SylzBound(blockSize));
+    pipe.Reserve(blockSize);
     if enc then
     begin
       Phase('c: the key (Argon2id)');
@@ -210,6 +208,7 @@ begin
       SetWhere(name, blocks, blocks * Int64(blockSize));
       if blocks >= pipe.Slots then
         WriteSlot(slot);
+      pipe.TakeRaw(slot);
       pipe.jobs[slot].n := ReadFull(fin, pipe.jobs[slot].raw, blockSize);
       prog.Add(pipe.jobs[slot].n);
       if pipe.jobs[slot].n < blockSize then
@@ -286,6 +285,7 @@ var
     end;
     if fout <> nil then
       fout.WriteBuffer(job.raw^, job.n);
+    pipe.Recycle(slot);
     Inc(total, job.n);
   end;
 
@@ -352,7 +352,7 @@ begin
         if blocks >= pipe.Slots then
           WriteSlot(slot);
         job := pipe.jobs[slot];
-        job.Reserve(rawLen, payLen);
+        job.ReservePayload(payLen);
         if enc and (ReadFull(fin, @job.seal[0], 24) <> 24) then
           Fail(EXIT_CORRUPT, name + ': truncated');
         if ReadFull(fin, job.payload, payLen) <> SizeInt(payLen) then
