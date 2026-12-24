@@ -6316,6 +6316,17 @@ const
   V5_OPT_STATS: TSylzOptParams = (btCut: 2; btMaxLen: 256; sufficient: 16;
     pSeq: 0.5; pEsc: 1.0; pShort: 0.5; subLen: 36; skipLen: OPT_NOSKIP; minRep: 2);
 
+{ A context's buffer, made bigger. Empty until it is there: GetMem raises
+  when memory runs out, and the context is used again, or freed, after. }
+procedure Regrow(var buf: PByte; var size: SizeInt; want: SizeInt);
+begin
+  FreeMem(buf);
+  buf := nil;
+  size := 0;
+  buf := GetMem(want);
+  size := want;
+end;
+
 function CompressAny(var ctx: TSylzCtx; src: PByte; n: SizeInt; dst: PByte;
   cap: SizeInt; level: Integer; flags: Integer): SizeInt;
 var
@@ -6327,11 +6338,7 @@ begin
     Exit(-1);
   { v4's offsets: 2 bytes for each match at a new offset, of 4 bytes or more }
   if (flags and SYLZ_V4 <> 0) and (ctx.offsSize < n div 2 + SCRATCH_SLACK) then
-  begin
-    FreeMem(ctx.offs);
-    ctx.offsSize := n div 2 + SCRATCH_SLACK;
-    ctx.offs := GetMem(ctx.offsSize);
-  end;
+    Regrow(ctx.offs, ctx.offsSize, n div 2 + SCRATCH_SLACK);
   if (flags and SYLZ_V4 <> 0) and (ctx.recs = nil) then
     ctx.recs := GetMem(3 * SizeOf(UInt16) * CHUNK4_SEQS);
   if level < SYLZ_MINLEVEL then
@@ -6343,11 +6350,7 @@ begin
     if level >= SYLZ_MAXLEVEL - SYLZ_EC_SHIFT + 1 then
     begin
       if ctx.scratchSize < n + SCRATCH_SLACK then
-      begin
-        FreeMem(ctx.scratch);
-        ctx.scratchSize := n + SCRATCH_SLACK;
-        ctx.scratch := GetMem(ctx.scratchSize);
-      end;
+        Regrow(ctx.scratch, ctx.scratchSize, n + SCRATCH_SLACK);
       if flags and SYLZ_V4 <> 0 then
       begin
         if level = SYLZ_MAXLEVEL - 1 then
@@ -6371,11 +6374,7 @@ begin
   if level > SYLZ_MAXLEVEL then
     level := SYLZ_MAXLEVEL;
   if ctx.scratchSize < n + SCRATCH_SLACK then
-  begin
-    FreeMem(ctx.scratch);
-    ctx.scratchSize := n + SCRATCH_SLACK;
-    ctx.scratch := GetMem(ctx.scratchSize);
-  end;
+    Regrow(ctx.scratch, ctx.scratchSize, n + SCRATCH_SLACK);
   if level <= 1 then
     Result := CompressFast(ctx, src, n, dst, cap, level)
   else if level <= 3 then
@@ -8202,11 +8201,7 @@ begin
       if (litCount > dstLen) or (litCount <= 0) then
         Exit(-1);
       if dctx.litsSize < LITBUF_SIZE then
-      begin
-        FreeMem(dctx.lits);
-        dctx.lits := GetMem(LITBUF_SIZE);
-        dctx.litsSize := LITBUF_SIZE;
-      end;
+        Regrow(dctx.lits, dctx.litsSize, LITBUF_SIZE);
       st.litBuf := dctx.lits;
       st.lit := dctx.lits;
       st.lend := dctx.lits;
@@ -8234,11 +8229,7 @@ begin
   if (litCount > dstLen) or (litCount <= 0) then
     Exit(-1);
   if dctx.litsSize < litCount then
-  begin
-    FreeMem(dctx.lits);
-    dctx.lits := GetMem(litCount);
-    dctx.litsSize := litCount;
-  end;
+    Regrow(dctx.lits, dctx.litsSize, litCount);
   p := cend + 4;
   pos := 0;
   while pos < litCount do
