@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sylz_cases.py - hand-made sylz blocks of formats v4 and v5, for decoders.
+"""sylz_cases.py - hand-made sylz blocks of formats v4 to v7, for decoders.
 
 Each case covers one rule of the format (wiki: sylz format): good-* blocks
 must decode to the size given, bad-* blocks must be rejected, each for
@@ -562,6 +562,198 @@ def _b20():
     return struct.pack('<I', 0xC0000000), 0, True
 
 
+# ── v6 and v7: far offsets ────────────────────────────────────────────────
+
+FAR = 0x1000    # an entry's bit 12
+
+
+def block6(chunks, offsets, lits, v7=False, one=False, upd_one=False, mark=None, off_extra=b'',
+           off_cut=0):
+    """A v6 (or v7) block. offsets: (distance, far) pairs."""
+    toks = b''.join(chunks)
+    offb = b''.join(struct.pack('<I', d - 1)[:3 if far else 2] for d, far in offsets) + off_extra
+    if off_cut:
+        offb = offb[:-off_cut]
+    hdr = 0x40000000 | (0x80000000 if v7 else 0)
+    if mark is None:
+        mark = 0xF0000000 if v7 else 0x70000000
+    if one:
+        hdr |= 0x20000000 | len(toks) | len(offb) << 14 | (0x10000000 if upd_one else 0)
+        return struct.pack('<II', mark, hdr) + toks + offb + lits
+    return struct.pack('<II', mark, hdr | len(toks)) + toks + (varint(len(offb)) if toks else b'') + offb + lits
+
+
+def update(*pairs):
+    return bytes([len(pairs) - 1]) + b''.join(struct.pack('<BH', c, e) for c, e in pairs)
+
+
+def ext(v):
+    return b'\xff' * (v // 255) + bytes([v % 255])
+
+
+# code 7: no literals, 8 bytes at a far offset; code 8: the same, extended
+FAR_UPD = update((7, entry(0, 8, False) | FAR), (8, entry(0, 63, False) | FAR))
+RUN = 70000                       # literals enough for a distance over 65536
+RUN_LITS = bytes((i * i >> 3) & 255 for i in range(RUN))
+RUN_TOK = bytes([code('ext', 0, 'prev')]) + ext(RUN)
+
+
+def far_block(toks, offsets, lits=b'', upd=FAR_UPD, **kw):
+    t = RUN_TOK + toks
+    return block6([chdr(len(t), True, True) + upd + t], offsets, RUN_LITS + lits, **kw)
+
+
+def small6(**kw):
+    chunks, offs, lits, n = valid_base()
+    if kw.get('v7'):
+        lits = raw_section(lits)
+    return block6(chunks, [(d, False) for d in offs], lits, **kw), n
+
+
+@case('v6-near', 'v6 with near offsets only: v4 behind the mark, the offset count in bytes')
+def _w1():
+    b, n = small6()
+    return b, n, False
+
+
+@case('v6-far', 'a far offset (3 bytes), distance 70000')
+def _w2():
+    return far_block(b'\x07', [(70000, True)]), RUN + 8, False
+
+
+@case('v6-far-65537', 'the shortest distance only a far offset reaches')
+def _w3():
+    return far_block(b'\x07', [(65537, True)]), RUN + 8, False
+
+
+@case('v6-far-near-distance', 'a far offset may hold a short distance (4)')
+def _w4():
+    return far_block(b'\x07', [(4, True)]), RUN + 8, False
+
+
+@case('v6-far-previous', 'the previous offset after a far one is that far distance')
+def _w5():
+    return far_block(bytes([7, code(0, 4, 'prev')]), [(69000, True)]), RUN + 12, False
+
+
+@case('v6-far-extended', 'an extended match at a far offset counts from 4')
+def _w6():
+    return far_block(b'\x08' + ext(300), [(70000, True)]), RUN + 304, False
+
+
+@case('v6-mixed-offsets', 'near and far offsets share the stream, in token order')
+def _w7():
+    return far_block(bytes([code(0, 4, 'new'), 7, code(0, 5, 'new'), 7]),
+                     [(65536, False), (65538, True), (1, False), (70000, True)], b'tail'), RUN + 29, False
+
+
+@case('v6-one-chunk', 'a v6 block of one chunk (bit 29) with an update: offset bytes in bits 14-27')
+def _w8():
+    toks = bytes([code(4, 4, 'new'), 7])
+    return block6([FAR_UPD + toks], [(4, False), (8, True)], b'abcdxy', one=True, upd_one=True), 18, False
+
+
+@case('v6-no-tokens', 'a v6 block with no tokens: the literals')
+def _w9():
+    return block6([], [], b'abc'), 3, False
+
+
+@case('v6-empty', 'a v6 block of 0 bytes')
+def _w10():
+    return block6([], [], b''), 0, False
+
+
+@case('v7-raw', 'v7: v6 with the literal section of v5, a raw chunk')
+def _w11():
+    b, n = small6(v7=True)
+    return b, n, False
+
+
+@case('v7-huffman', 'v7 with a Huffman chunk and a far entry in use')
+def _w12():
+    lits = zero_lits(900)
+    t = bytes([code('ext', 0, 'prev')]) + ext(800) + b'\x07'
+    return block6([chdr(len(t), True) + FAR_UPD + t], [(700, True)], huff_section(lits), v7=True), 908, False
+
+
+@case('v6-far-max', 'the longest distance, 2^24: a run of one byte that long, then a far match')
+def _w13():
+    n = 1 << 24
+    t = bytes([code(1, 0, 'prev'), code(0, 'ext', 'prev')]) + ext(n - 1 - 2) + b'\x07'
+    return block6([chdr(len(t), True, True) + FAR_UPD + t], [(n, True)], b'a'), n + 8, False
+
+
+@case('v6-mark-v5-header', 'a v6 mark with a v7 header (bit 31)')
+def _x1():
+    b, n = small6(v7=True, mark=0x70000000)
+    return b, n, True
+
+
+@case('v7-mark-v4-header', 'a v7 mark with a v6 header')
+def _x2():
+    b, n = small6(mark=0xF0000000)
+    return b, n, True
+
+
+@case('v6-v2-header', 'a v6 mark before a header without bit 30')
+def _x3():
+    ctrl = bytes([98]) + struct.pack('<H', 3)
+    return struct.pack('<II', 0x70000000, len(ctrl)) + ctrl + b'abcdxy', 10, True
+
+
+@case('v6-mark-alone', 'a mark and nothing after it')
+def _x4():
+    return struct.pack('<I', 0x70000000), 0, True
+
+
+@case('v6-mark-twice', 'a mark is not a header after a mark')
+def _x5():
+    b, n = small6()
+    return struct.pack('<I', 0x70000000) + b, n, True
+
+
+@case('v6-entry-far-and-previous', 'an entry with bits 11 and 12')
+def _x6():
+    return far_block(b'\x07', [(70000, True)], upd=update((7, entry(0, 8, True) | FAR))), RUN + 8, True
+
+
+@case('v6-entry-bit-13', 'an entry with bit 13')
+def _x7():
+    return far_block(b'\x07', [(70000, True)], upd=update((7, entry(0, 8, False) | FAR | 0x2000))), RUN + 8, True
+
+
+@case('v4-far-entry', 'an entry with bit 12 in a v4 block')
+def _x8():
+    toks = bytes([code(4, 4, 'new')])
+    return block4([chdr(1, True) + FAR_UPD + toks], [4], b'abcd'), 8, True
+
+
+@case('v6-far-offset-cut', 'a far token with 2 offset bytes left')
+def _x9():
+    return far_block(b'\x07', [(70000, True)], off_cut=1), RUN + 8, True
+
+
+@case('v6-near-offset-cut', 'a near token with 1 offset byte left')
+def _x10():
+    b, n = small6(off_cut=1)
+    return b, n, True
+
+
+@case('v6-offset-left', 'an offset byte left over')
+def _x11():
+    return far_block(b'\x07', [(70000, True)], off_extra=b'\x00'), RUN + 8, True
+
+
+@case('v6-far-before-start', "a far distance that reaches before the output's start")
+def _x12():
+    return far_block(b'\x07', [(RUN + 1, True)]), RUN + 8, True
+
+
+@case('v6-far-past-end', 'a far match past the decoded size')
+def _x13():
+    return far_block(b'\x07', [(70000, True)]), RUN + 7, True
+
+
 def build():
     out = []
     for name, why, f in CASES:
@@ -590,7 +782,7 @@ def main(argv):
     d = argv[1]
     os.makedirs(d, exist_ok=True)
     cases = build()
-    man = ['# sylz v4/v5 decoder cases: NAME  decoded-size  blk-bytes  what it covers',
+    man = ['# sylz v4 to v7 decoder cases: NAME  decoded-size  blk-bytes  what it covers',
            '# good-*: must decode to decoded-size bytes (tools/sylz_ref.py gives them);',
            '# bad-*: must be rejected. Written by tools/sylz_cases.py.']
     for name, why, blk, n, bad in cases:
