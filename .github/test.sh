@@ -13,7 +13,7 @@ W=$PWD/out/ci
 rm -rf "$W"
 mkdir -p "$W"
 
-tests="cryptotest sycdedup sylzedge sylzvectors"
+tests="cryptotest sycdedup sylzedge sylzvectors oomtest"
 [ -n "$WINDOWS" ] || tests="$tests sylzfuzz sylzwinfuzz"   # sylzfuzz: guard pages via mmap
 for t in $tests; do
   # shellcheck disable=SC2086
@@ -27,6 +27,8 @@ out/cryptotest --dump 100 | "$PY" tools/crypto_xcheck.py
 out/cryptotest --dump 50 pascal | "$PY" tools/crypto_xcheck.py
 echo '== sycdedup'
 out/sycdedup
+echo '== oomtest: every allocation of the codecs failing in turn'
+out/oomtest
 echo '== sylzedge'
 # in N parts at once (one a CPU, at most 16)
 N=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 2)
