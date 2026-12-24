@@ -1,5 +1,5 @@
 { sylzwin (formats v6 and v7) on files: sylzwintest [-b BLOCKLOG] [-w WINLOG]
-  [-ec] [-n] [-seq BITS] [-far BITS] [-minfar N] [-pascal] FILE...: compresses each in blocks, decodes them back and
+  [-ec] [-n] [-r ROUNDS] [-seq BITS] [-far BITS] [-minfar N] [-pascal] FILE...: compresses each in blocks, decodes them back and
   prints size and speeds; -n: once each way, for a quick check. }
 program sylzwintest;
 
@@ -123,6 +123,7 @@ begin
       '-w': begin Inc(i); winLog := StrToInt(ParamStr(i)); end;
       '-ec': ec := True;
       '-n': rounds := 1;
+      '-r': begin Inc(i); rounds := StrToInt(ParamStr(i)); end;
       '-seq': begin Inc(i); seqBits := StrToInt(ParamStr(i)); end;
       '-far': begin Inc(i); farBits := StrToInt(ParamStr(i)); end;
       '-minfar': begin Inc(i); minFar := StrToInt(ParamStr(i)); end;

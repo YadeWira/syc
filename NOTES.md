@@ -163,8 +163,12 @@ run beside the others: to compare within the table only.
   (64 KiB window): the exits are mispredicted. Now the copies are of fixed
   sizes and the kind is a conditional move.
 - cdecl and a `const` record: FPC passes it by value. constref.
-- To do: the decoder against v4's (assembler) at the same window; AVX2
-  copies; two parses share a tree in v7.
+- The decoder runs about 33 instructions a token at an IPC of 3, with few
+  cache misses: tokens, not the window, are its cost. Tried and dropped, all
+  within 4% either way over six Silesia files: one comparison for both the
+  short distance and the start of the output; 32-byte AVX2 copies (dickens
+  +4%, samba -3%).
+- To do: two parses share a tree in v7.
 
 Encoder memory: the tree is 8 bytes per position of the window: 8 MiB a
 thread for 1 MiB, 32 for 4 MiB (0.5 today). Hash chains: half.
