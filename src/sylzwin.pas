@@ -1,6 +1,7 @@
 { sylzwin — sylz formats v6 and v7: v4 and v5 with a window of up to 16 MiB.
 
-  The layout is v4's (sylz.pas has it), with these differences:
+  Frozen at syc 1.1.0. The layout is v4's (sylz.pas has it), with these
+  differences:
 
     block    := mark:u32le  v4-block
     mark     := $70000000 (v6: raw literals) or $F0000000 (v7: v5's literal

@@ -70,7 +70,7 @@ Test data lives outside the repo, in `/mnt/IA_LAB/agentes/syc/`
 (`silesia/`, `silesia.tar`, `mixed/` + `mixed.tar` (the table's training
 mix), and `lzbench/` built from source).
 
-## A bigger window: what it would give (2026-12-23, estimate, no format yet)
+## A bigger window: formats v6 and v7, frozen at v1.1.0 (first, the estimate of 2026-12-23)
 
 For 1.1.0, an optional format v6/v7 (v4/v5 with a longer reach). Idea: one
 of a token table entry's free bits (12) says *far offset*, 3 bytes instead

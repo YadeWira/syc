@@ -23,7 +23,7 @@ for modest hardware.
 CI builds and tests Linux and Windows on every push and checks they all compress to
 the same bytes, also with the Pascal-only build (`-dSYLZ_PUREPASCAL`).
 
-**Status: v1.0.1.** Through 1.x the commands, their options, the exit
+**Status: v1.1.0.** Through 1.x the commands, their options, the exit
 status, what scripts read from `syc l` and every file format stay as they
 are ([Usage: what stays the same](https://github.com/YadeWira/syc/wiki/Usage#what-stays-the-same-for-scripts)).
 syc v0.1.x was a Rust archiver; its sources are archived in
@@ -82,44 +82,47 @@ ones, the optimal parser's DP a C one, and the fuzzer checks that every
 path produces the same bytes.
 
 silesia.tar, in memory, one block, one core (Xeon E5-2697A v4, 2.6 GHz,
-Broadwell, 2016; pinned with `taskset`), 2026-11-17: sylz in its default
-format v4 (`syc b`), the others in lzbench 2.4.1 (gcc 14.2), both best of
-several runs. misa77's decoder is its unsafe one (UB on invalid input; its
-safe one decodes `-1` at 3910 MB/s here); sylz's always checks its input.
+Broadwell, 2016; **turbo off**; pinned with `taskset`), 2026-12-24, syc
+1.1.0: sylz in its default format v4 (`syc b`), the others in lzbench 2.4.1
+(gcc 14.2), all in one session run on both of the machine's processors at
+once, best of the two (they agree within 5%, most within 2%). Until 1.0.1
+these tables were made with turbo on, about a quarter faster for every
+codec: do not compare across them. misa77's decoder is its unsafe one (UB
+on invalid input); sylz's always checks its input.
 On a newer CPU misa77 does better than here (its README: 5348 MB/s at
 `-1` on a 14th-generation Core).
 
 | codec | compress | decompress | ratio |
 |---|---|---|---|
-| lz4 1.10.0 | 511 MB/s | 3122 MB/s | 47.59% |
-| misa77 0.7.0 --1 | 256 MB/s | 3801 MB/s | 46.74% |
-| zxc 0.15.0 -3 | 148 MB/s | 3464 MB/s | 46.65% |
-| **sylz -0** | **587 MB/s** | **4642 MB/s** | 44.67% |
-| misa77 0.7.0 -0 | 157 MB/s | 3734 MB/s | 44.60% |
-| zxc 0.15.0 -4 | 111 MB/s | 3427 MB/s | 43.43% |
-| **sylz -1** (default) | **525 MB/s** | **4476 MB/s** | 42.82% |
-| misa77 0.7.0 -1 | 46.7 MB/s | 3996 MB/s | 42.64% |
-| lz4hc 1.10.0 -2 | 222 MB/s | 2874 MB/s | 42.05% |
-| zxc 0.15.0 -5 | 68.7 MB/s | 3382 MB/s | 40.83% |
-| lizard 2.1 -12 | 109 MB/s | 2631 MB/s | 40.68% |
-| misa77 0.7.0 -2 | 37.7 MB/s | 3807 MB/s | 40.33% |
-| **sylz -2** | **286 MB/s** | **3842 MB/s** | **39.39%** |
-| **sylz -3** | 223 MB/s | 3948 MB/s | 38.59% |
-| misa77 0.7.0 -3 | 10.4 MB/s | 3691 MB/s | 37.76% |
-| lz4hc 1.10.0 -4 | 62.1 MB/s | 2685 MB/s | 37.65% |
-| **sylz -4** | **99.0 MB/s** | **4010 MB/s** | **37.48%** |
-| lz4hc 1.10.0 -6 | 39.7 MB/s | 2857 MB/s | 36.98% |
-| lz4hc 1.10.0 -9 | 28.5 MB/s | 3053 MB/s | 36.75% |
-| **sylz -5** | 70.2 MB/s | 3898 MB/s | 36.58% |
-| lizard 2.1 -19 | 3.67 MB/s | 2809 MB/s | 36.52% |
-| lz4hc 1.10.0 -12 | 9.40 MB/s | 3209 MB/s | 36.45% |
-| zxc 0.15.0 -6 | 8.49 MB/s | 2780 MB/s | 36.28% |
-| **sylz -6** | 52.6 MB/s | 3979 MB/s | 36.00% |
-| **sylz -7** | 40.6 MB/s | 3951 MB/s | 35.65% |
-| **sylz -8** | 25.6 MB/s | 3925 MB/s | 35.35% |
-| **sylz -9** | 8.2 MB/s | 4228 MB/s | 34.92% |
-| **sylz -10** | 7.3 MB/s | **4322 MB/s** | **34.91%** |
-| zstd 1.5.7 -1 | 315 MB/s | 1028 MB/s | 34.53% |
+| lz4 1.10.0 | 400 MB/s | 2515 MB/s | 47.59% |
+| misa77 0.7.0 --1 | 210 MB/s | 3173 MB/s | 46.74% |
+| zxc 0.15.0 -3 | 122 MB/s | 2781 MB/s | 46.65% |
+| **sylz -0** | **451 MB/s** | **3527 MB/s** | 44.67% |
+| misa77 0.7.0 -0 | 134 MB/s | 3160 MB/s | 44.60% |
+| zxc 0.15.0 -4 | 90.3 MB/s | 2705 MB/s | 43.43% |
+| **sylz -1** (default) | **419 MB/s** | **3458 MB/s** | 42.82% |
+| misa77 0.7.0 -1 | 39.0 MB/s | 3343 MB/s | 42.64% |
+| lz4hc 1.10.0 -2 | 178 MB/s | 2248 MB/s | 42.05% |
+| zxc 0.15.0 -5 | 54.6 MB/s | 2691 MB/s | 40.83% |
+| lizard 2.1 -12 | 93.3 MB/s | 2164 MB/s | 40.68% |
+| misa77 0.7.0 -2 | 30.6 MB/s | 3163 MB/s | 40.33% |
+| **sylz -2** | **233 MB/s** | **2937 MB/s** | **39.39%** |
+| **sylz -3** | 178 MB/s | 2970 MB/s | 38.59% |
+| misa77 0.7.0 -3 | 7.8 MB/s | 3070 MB/s | 37.76% |
+| lz4hc 1.10.0 -4 | 49.8 MB/s | 2397 MB/s | 37.65% |
+| **sylz -4** | **76.5 MB/s** | **3046 MB/s** | **37.48%** |
+| lz4hc 1.10.0 -6 | 36.0 MB/s | 2428 MB/s | 36.98% |
+| lz4hc 1.10.0 -9 | 22.6 MB/s | 2460 MB/s | 36.75% |
+| **sylz -5** | 57.3 MB/s | 3096 MB/s | 36.58% |
+| lizard 2.1 -19 | 2.81 MB/s | 2160 MB/s | 36.52% |
+| lz4hc 1.10.0 -12 | 7.4 MB/s | 2467 MB/s | 36.45% |
+| zxc 0.15.0 -6 | 7.01 MB/s | 2421 MB/s | 36.28% |
+| **sylz -6** | 44.0 MB/s | 3134 MB/s | 36.00% |
+| **sylz -7** | 34.3 MB/s | 3158 MB/s | 35.65% |
+| **sylz -8** | 21.8 MB/s | 3216 MB/s | 35.35% |
+| **sylz -9** | 6.6 MB/s | 3411 MB/s | 34.92% |
+| **sylz -10** | 5.8 MB/s | **3461 MB/s** | **34.91%** |
+| zstd 1.5.7 -1 | 266 MB/s | 857 MB/s | 34.53% |
 
 With `-ec` (format v5: Huffman-coded literals; `-ec -0` .. `-8` parse as
 `-2` .. `-10` do, `-ec -9` / `-10` price each literal by its code), same
@@ -127,22 +130,22 @@ session:
 
 | codec | compress | decompress | ratio |
 |---|---|---|---|
-| **sylz -ec -0** | 252 MB/s | 2908 MB/s | 37.22% |
-| **sylz -ec -1** | 195 MB/s | 2939 MB/s | 36.52% |
-| **sylz -ec -2** | 92.9 MB/s | 2986 MB/s | 35.37% |
-| **sylz -ec -3** | 69.5 MB/s | 3048 MB/s | 34.55% |
-| zstd 1.5.7 -1 | 315 MB/s | 1028 MB/s | 34.53% |
-| **sylz -ec -4** | 52.4 MB/s | 3099 MB/s | 34.00% |
-| **sylz -ec -5** | 40.9 MB/s | 3103 MB/s | 33.68% |
-| **sylz -ec -6** | 26.2 MB/s | 3149 MB/s | 33.39% |
-| zxc 0.15.0 -7 | 6.13 MB/s | 1895 MB/s | 33.09% |
-| **sylz -ec -7** | 8.4 MB/s | 3439 MB/s | 32.78% |
-| **sylz -ec -8** | 7.5 MB/s | 3410 MB/s | 32.78% |
-| zstd 1.5.7 -2 | 224 MB/s | 784 MB/s | 32.70% |
-| **sylz -ec -9** | 5.8 MB/s | 3356 MB/s | 32.36% |
-| **sylz -ec -10** | 5.1 MB/s | 3344 MB/s | 32.36% |
-| misa77 0.7.0 -4 | 1.75 MB/s | 1502 MB/s | 32.34% |
-| zstd 1.5.7 -3 | 158 MB/s | 676 MB/s | 31.20% |
+| **sylz -ec -0** | 210 MB/s | 2299 MB/s | 37.22% |
+| **sylz -ec -1** | 166 MB/s | 2339 MB/s | 36.52% |
+| **sylz -ec -2** | 76.7 MB/s | 2383 MB/s | 35.37% |
+| **sylz -ec -3** | 56.3 MB/s | 2426 MB/s | 34.55% |
+| zstd 1.5.7 -1 | 266 MB/s | 857 MB/s | 34.53% |
+| **sylz -ec -4** | 43.4 MB/s | 2474 MB/s | 34.00% |
+| **sylz -ec -5** | 34.1 MB/s | 2481 MB/s | 33.68% |
+| **sylz -ec -6** | 21.4 MB/s | 2509 MB/s | 33.39% |
+| zxc 0.15.0 -7 | 4.87 MB/s | 1686 MB/s | 33.09% |
+| **sylz -ec -7** | 6.6 MB/s | 2614 MB/s | 32.78% |
+| **sylz -ec -8** | 5.8 MB/s | 2624 MB/s | 32.78% |
+| zstd 1.5.7 -2 | 198 MB/s | 655 MB/s | 32.70% |
+| **sylz -ec -9** | 4.5 MB/s | 2561 MB/s | 32.36% |
+| **sylz -ec -10** | 4.1 MB/s | 2573 MB/s | 32.36% |
+| misa77 0.7.0 -4 | 1.25 MB/s | 1308 MB/s | 32.34% |
+| zstd 1.5.7 -3 | 135 MB/s | 581 MB/s | 31.20% |
 
 On very redundant data -10 searches deeper than -9 and pays for it: zpaq-std's mixed sample 17.73% (-9) -> 17.59% (-10).
 
@@ -153,27 +156,31 @@ Windows 7 32-bit (a VM, mozilla, format v2, v0.2.11): compress -1 282 MB/s, -4 6
 [Benchmarks](https://github.com/YadeWira/syc/wiki/Benchmarks#32-bit-windows-v0211).
 
 
-### A bigger window (`--window`, for 1.1.0, not released yet)
+### A bigger window (`--window`, formats v6 and v7, frozen at v1.1.0)
 
 `-w 1` (or 2, 4, 8, 16) makes `syc c` and `syc a` look for repeats up to
 that many MiB back instead of 64 KiB. It is optional: without it syc writes
-the same bytes as before. silesia.tar, 4 MiB blocks (16 MiB with `-w 16`):
+the same bytes as before. silesia.tar, same session as the tables above:
 
-| options | size | without `-w` |
-|---|---|---|
-| `-9 -w 1` | 32.39% | 34.97% |
-| `-10 -w 1` | 32.24% | 34.96% |
-| `-10 -w 4` | 31.61% | 34.96% |
-| `-10 -ec -w 1` | 30.43% | 32.43% |
-| `-10 -ec -w 16` | 28.95% | 32.43% |
+| options | compress | decompress | ratio |
+|---|---|---|---|
+| `-10` | 5.8 MB/s | 3461 MB/s | 34.91% |
+| `-9 -w 1` | 4.7 MB/s | 2158 MB/s | 32.09% |
+| `-10 -w 1` | 3.8 MB/s | 2153 MB/s | 31.94% |
+| `-10 -w 4` | 2.6 MB/s | 2063 MB/s | 30.61% |
+| `-10 -w 16` | 2.3 MB/s | 2029 MB/s | 29.80% |
+| `-ec -10` | 4.1 MB/s | 2573 MB/s | 32.36% |
+| `-ec -10 -w 1` | 2.0 MB/s | 1909 MB/s | 30.20% |
+| `-ec -10 -w 4` | 1.3 MB/s | 1872 MB/s | 29.13% |
 
-What it costs: it is slower both ways (in a first measurement `-10 -w 1`
-decompressed at about two thirds of `-10`'s speed; tables to come), and
-compressing takes more memory (4 threads: about 110 MiB with `-w 1`, 210
-with `-w 4`, against 62). Decompressing takes no more than the blocks do.
+One block of the whole file, as above; in the 4 MiB blocks of `syc c` the
+sizes are 0.2 to 1 points bigger (`-10 -w 1` 32.24%, `-10 -w 4` 31.61%).
+This CPU has 40 MB of cache for each processor: one with little cache may
+lose more speed than this with the bigger windows; not measured yet.
+Compressing also takes more memory (4 threads: about 110 MiB with `-w 1`,
+210 with `-w 4`, against 62); decompressing takes no more than the blocks.
 Levels 9 and 10 only. The blocks are sylz formats v6 and, with `-ec`, v7,
-not frozen until 1.1.0 is released; **syc 1.0.1 and earlier refuse these
-files**. [The format](https://github.com/YadeWira/syc/wiki/sylz-format).
+frozen at v1.1.0; **syc 1.0.1 and earlier refuse these files**. [The format](https://github.com/YadeWira/syc/wiki/sylz-format).
 
 ### Formats v4 and v5 (frozen at v0.8.0)
 
@@ -318,7 +325,7 @@ On macOS (`brew install fpc`) `./build.sh` should build as on Linux
 (theoretical support, untested).
 
 Release binaries: Linux x86-64, arm64 and x86, Windows x86-64 and 32-bit.
-v1.0.1 also has macOS arm64 ones, which passed CI; later versions may not.
+v1.0.1 also has macOS arm64 ones, which passed CI; 1.1.0 has none.
 They are not signed: after downloading, run
 `xattr -d com.apple.quarantine syc` (or allow it in System Settings ›
 Privacy & Security).
