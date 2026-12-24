@@ -1,5 +1,5 @@
 { sylzwin (formats v6 and v7) on files: sylzwintest [-b BLOCKLOG] [-w WINLOG]
-  [-ec] [-n] FILE...: compresses each in blocks, decodes them back and
+  [-ec] [-n] [-seq BITS] [-far BITS] [-minfar N] [-pascal] FILE...: compresses each in blocks, decodes them back and
   prints size and speeds; -n: once each way, for a quick check. }
 program sylzwintest;
 
@@ -7,13 +7,31 @@ program sylzwintest;
 {$pointermath on}
 
 uses
-  SysUtils, Math, sylz, sylzhuf, sylzwin;
+  {$ifdef LINUX}Linux, UnixType,{$endif} SysUtils, Math, sylz, sylzhuf, sylzwin;
 
 var
   blockLog: Integer = 22;
   winLog: Integer = 20;
   ec: Boolean = False;
-  rounds: Integer = 5;
+  rounds: Integer = 9;
+  seqBits: Integer = -1;
+  farBits: Integer = -1;
+  minFar: Integer = -1;
+
+{ nanoseconds }
+function Now64: Int64;
+{$ifdef LINUX}
+var
+  t: TTimeSpec;
+begin
+  clock_gettime(CLOCK_MONOTONIC, @t);
+  Result := Int64(t.tv_sec) * 1000000000 + t.tv_nsec;
+end;
+{$else}
+begin
+  Result := Int64(GetTickCount64) * 1000000;
+end;
+{$endif}
 
 function LoadFile(const name: string): TBytes;
 var
@@ -39,7 +57,7 @@ var
   dctx: TSylzWinDCtx;
   p: TSylzWinParams;
   block, n, at, c, r, total, i, round: SizeInt;
-  t, tc, td: QWord;
+  t, tc, td: Int64;
 begin
   src := LoadFile(name);
   n := Length(src);
@@ -47,10 +65,16 @@ begin
   SetLength(sizes, (n + block - 1) div block);
   SetLength(comp, SylzBound(block) + 16);
   p := SylzWinDefaults(winLog, ec);
+  if seqBits >= 0 then
+    p.seqBits := seqBits;
+  if farBits >= 0 then
+    p.farBits := farBits;
+  if minFar >= 0 then
+    p.minFar := minFar;
   SylzWinCtxInit(ctx);
   SylzWinDCtxInit(dctx);
   SetLength(comp, n + n div 100 + 1000 * (Length(sizes) + 1));
-  t := GetTickCount64;
+  t := Now64;
   total := 0;
   for i := 0 to High(sizes) do
   begin
@@ -62,12 +86,12 @@ begin
     sizes[i] := r;
     Inc(total, r);
   end;
-  tc := GetTickCount64 - t;
+  tc := Now64 - t;
   SetLength(back, n);
-  td := High(QWord);
+  td := High(Int64);
   for round := 1 to rounds do
   begin
-    t := GetTickCount64;
+    t := Now64;
     r := 0;
     for i := 0 to High(sizes) do
     begin
@@ -77,13 +101,13 @@ begin
         raise Exception.CreateFmt('%s: block %d does not decode', [name, i]);
       Inc(r, sizes[i]);
     end;
-    td := Min(td, GetTickCount64 - t);
+    td := Min(td, Now64 - t);
   end;
   if (n > 0) and (CompareByte(src[0], back[0], n) <> 0) then
     raise Exception.Create(name + ': decodes to other bytes');
   WriteLn(Format('%-16s %11d -> %11d %7.3f%%  c %.1f MB/s  d %.0f MB/s',
     [ExtractFileName(name), n, total, 100 * total / Max(n, 1),
-     n / 1000 / Max(tc, 1), n / 1000 / Max(td, 1)]));
+     n * 1000 / Max(tc, 1), n * 1000 / Max(td, 1)]));
   SylzWinCtxFree(ctx);
   SylzWinDCtxFree(dctx);
 end;
@@ -99,6 +123,10 @@ begin
       '-w': begin Inc(i); winLog := StrToInt(ParamStr(i)); end;
       '-ec': ec := True;
       '-n': rounds := 1;
+      '-seq': begin Inc(i); seqBits := StrToInt(ParamStr(i)); end;
+      '-far': begin Inc(i); farBits := StrToInt(ParamStr(i)); end;
+      '-minfar': begin Inc(i); minFar := StrToInt(ParamStr(i)); end;
+      '-pascal': begin SylzUseAsm := False; HufUseAsm := False; end;
     else
       try
         Run(ParamStr(i));

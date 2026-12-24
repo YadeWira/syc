@@ -91,6 +91,13 @@ implementation
 uses
   sylz, sylzhuf;
 
+{ C versions of the hot loops (sylzcw.c, built by build.sh), taken where
+  SylzUseAsm says so; the Pascal ones are the reference }
+{$ifndef SYLZ_PUREPASCAL}
+{$define SYLZ_C}
+{$L sylzcw.o}
+{$endif}
+
 const
   HDR_V4      = UInt32($40000000);
   HDR_ENTROPY = UInt32($80000000);
@@ -171,12 +178,16 @@ const
   LITBUF_SIZE = LITBUF_KEEP + LIT_CHUNK + 16;
 
 type
-  { Where the decoding stands. }
+  TFastTable = array[0..255] of UInt64;
+
+  { Where the decoding stands; fixed field order (sylzcw.c reads it). fast:
+    table's entries, each with the mask of its offset bytes above it. }
   TWinState = record
     tok, off, lit, op: PByte;
     tend, offend, lend, oend, dst: PByte;
     rep: SizeInt;
     table: PUInt32;
+    fast: ^TFastTable;
     { v7: the literal chunks not decoded yet, the literals in them, the
       buffer lit .. lend is in }
     litSrc, litSrcEnd: PByte;
@@ -370,18 +381,36 @@ begin
   Result := True;
 end;
 
+{$ifdef SYLZ_C}
+function sylzcw_decode(var st: TWinState): SizeInt; cdecl; external name 'sylzcw_decode';
+{$endif}
+
+function FastEntry(e: UInt32): UInt64; inline;
+begin
+  Result := e;
+  case (e shr TOK_OFFSH) and 3 of
+    2: Result := Result or (UInt64($FFFF) shl 32);
+    3: Result := Result or (UInt64($FFFFFF) shl 32);
+  end;
+end;
+
 { The token chunks at sec .. secEnd, then the tail literals. one < 0: each
   chunk behind its header; else one chunk with no header, and one is its
   flags. }
 function DecodeStreams(var st: TWinState; sec, secEnd: PByte; one: Int32): Boolean;
 var
   own: TWinTable;
+  fast: TFastTable;
   w: UInt32;
   c: SizeInt;
+  ok: Boolean;
 begin
   Result := False;
   st.rep := 1;
   st.table := @SYLZ_TOKENS4[0];
+  for c := 0 to 255 do
+    fast[c] := FastEntry(SYLZ_TOKENS4[c]);
+  st.fast := @fast;
   while sec < secEnd do
   begin
     if one >= 0 then
@@ -417,6 +446,7 @@ begin
       begin
         if not UnpackEntry(sec[1] or (UInt32(sec[2]) shl 8), own[sec[0]]) then
           Exit;
+        fast[sec[0]] := FastEntry(own[sec[0]]);
         Inc(sec, UPDATE_BYTES);
         Dec(c);
       end;
@@ -434,7 +464,13 @@ begin
     begin
       if (st.litLeft > 0) and (st.lend - st.lit < LITBUF_KEEP) and not RefillLits(st) then
         Exit;
-      if not DecodeFast(st) then
+{$ifdef SYLZ_C}
+      if SylzUseAsm then
+        ok := sylzcw_decode(st) = 0
+      else
+{$endif}
+        ok := DecodeFast(st);
+      if not ok then
         Exit;
       if (st.tok < st.tend) and not DecodeOne(st) then
         Exit;
@@ -1228,6 +1264,14 @@ begin
     Result := 0;
 end;
 
+{$ifdef SYLZ_C}
+procedure sylzcw_insert(constref f: TFinder; pos: SizeInt); cdecl; external name 'sylzcw_insert';
+function sylzcw_cands(constref f: TFinder; start, size, sufficient: SizeInt; cands: PCand;
+  first, counts, last: PInt32): SizeInt; cdecl; external name 'sylzcw_cands';
+procedure sylzcw_parse(nodes: PNode; w: SizeInt; src: PByte; before: SizeInt;
+  cands: PCand; first, counts, lit, prices: PInt32); cdecl; external name 'sylzcw_parse';
+{$endif}
+
 { The cheapest way through w positions from start: nodes[0] is set, and
   every position's candidates. }
 procedure ParseWindow(var k: TWork; const f: TFinder; start, w: SizeInt;
@@ -1235,7 +1279,7 @@ procedure ParseWindow(var k: TWork; const f: TFinder; start, w: SizeInt;
 var
   i, ml, len, dist, rep, prev, c: SizeInt;
   cost, base, t: Int32;
-  nodes: PNode;
+  nodes: PNode = nil;
   cur: PByte;
   cand: PCand;
 
@@ -1307,6 +1351,11 @@ var
   anchor, start, size, limit, i, j, total, c, next, inserted, npath, forcedLen,
     forcedDist, lastDist: SizeInt;
   s: PSeq;
+  useC: Boolean;
+{$ifdef SYLZ_C}
+  last: Int32;
+  extra: array[0..2] of Int32;
+{$endif}
 
   procedure Take(pos, len, dist: SizeInt);
   var
@@ -1328,6 +1377,14 @@ begin
   inserted := 0;
   lastDist := 1;
   limit := f.n - SEARCH_TAIL;
+{$ifdef SYLZ_C}
+  useC := SylzUseAsm;
+  extra[0] := p.seqBits;
+  extra[1] := p.farBits;
+  extra[2] := p.minFar;
+{$else}
+  useC := False;
+{$endif}
   while start < limit do
   begin
     size := PARSE_WINDOW;
@@ -1336,9 +1393,22 @@ begin
     { the candidates, up to a match long enough to be taken as is }
     forcedLen := 0;
     forcedDist := 0;
+{$ifdef SYLZ_C}
+    if useC then
+    begin
+      size := sylzcw_cands(f, start, size, p.sufficient, @k.cands[0], @k.first[0], @k.count[0], @last);
+      inserted := start + size;
+      if last >= 0 then
+      begin
+        forcedLen := k.cands[last].len;
+        forcedDist := k.cands[last].dist;
+        Inc(inserted);
+      end;
+    end;
+{$endif}
     total := 0;
     i := 0;
-    while i < size do
+    while not useC and (i < size) do
     begin
       c := TreeInsert(f, start + i, @k.cands[total]);
       k.first[i] := Int32(total);
@@ -1362,6 +1432,12 @@ begin
     k.nodes[0].dist := Int32(lastDist);
     for i := 1 to size do
       k.nodes[i].cost := COST_NONE;
+{$ifdef SYLZ_C}
+    if useC then
+      sylzcw_parse(@k.nodes[0], size, f.src + start, start, @k.cands[0], @k.first[0],
+        @k.count[0], @prices[start shr REGION_SHIFT][0], @extra[0])
+    else
+{$endif}
     ParseWindow(k, f, start, size, prices[start shr REGION_SHIFT], p);
 
     npath := 0;
@@ -1394,6 +1470,11 @@ begin
       begin
         if next >= limit then
           Break;
+{$ifdef SYLZ_C}
+        if useC then
+          sylzcw_insert(f, next)
+        else
+{$endif}
         TreeInsert(f, next, nil);
         if next < start - FORCED_KEEP then
           Inc(next, FORCED_STEP)
@@ -1448,7 +1529,7 @@ begin
   Result.sufficient := 256;
   Result.minFar := 8;
   Result.farBits := 8;
-  Result.seqBits := 0;
+  Result.seqBits := 4;
   Result.entropy := entropy;
 end;
 

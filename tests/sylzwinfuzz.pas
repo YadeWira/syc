@@ -209,7 +209,7 @@ end;
 procedure OneCase;
 var
   n, cap, size, r, i, flips, cut: SizeInt;
-  input, comp, back, bad: TGuarded;
+  input, comp, back, bad, other: TGuarded;
   p: TSylzWinParams;
 begin
   case RandBelow(5) of
@@ -237,6 +237,15 @@ begin
   size := SylzWinCompress(ctx, input.p, n, comp.p, cap, p);
   if size < 0 then
     Fail('does not fit in SylzBound + 1024', n);
+  { the C and Pascal encoders write the same bytes }
+  bad := GuardedAlloc(cap);
+  SylzUseAsm := not SylzUseAsm;
+  r := SylzWinCompress(ctx, input.p, n, bad.p, cap, p);
+  SylzUseAsm := not SylzUseAsm;
+  if (r <> size) or (CompareByte(bad.p^, comp.p^, size) <> 0) then
+    Fail('C and Pascal encoders disagree', n);
+  GuardedFree(bad);
+  SylzUseAsm := RandBelow(2) = 0;
   i := RandBelow(size + size div 8 + 2);
   bad := GuardedAlloc(i);
   r := SylzWinCompress(ctx, input.p, n, bad.p, i, p);
@@ -269,6 +278,7 @@ begin
     Dump(input.p, n, bad.p, size);
 
   { damaged }
+  other := GuardedAlloc(n);
   for i := 1 to 8 do
   begin
     Move(comp.p^, bad.p^, size);
@@ -280,12 +290,18 @@ begin
         bad.p[RandBelow(size)] := bad.p[RandBelow(size)] xor (1 shl RandBelow(8));
       end;
     r := SylzWinDecompress(dctx, bad.p, size, back.p, n);
+    { every decoder says the same }
+    SylzUseAsm := not SylzUseAsm;
+    if (SylzWinDecompress(dctx, bad.p, size, other.p, n) <> r)
+       or ((r = n) and (n > 0) and (CompareByte(back.p^, other.p^, n) <> 0)) then
+      Fail('C and Pascal decoders disagree on a damaged block', n);
     if (r <> -1) and (r <> n) then
       Fail('a damaged block gives another length', n);
     Inc(accepted, Ord(r = n));
     Inc(damaged);
   end;
   GuardedFree(bad);
+  GuardedFree(other);
 
   { cut: refused }
   for i := 0 to 19 do

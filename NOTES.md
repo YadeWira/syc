@@ -143,6 +143,29 @@ kind inside sylz.pas. There the two kinds are in the tables' cells, the
 optimal parser, the chunk writer and their C and assembler twins, and v4/v5
 would pay the flag's 3-5%.
 
+### The unit: sylzwin.pas, and its hot loops in C (2026-12-24)
+
+Blocks of 4 MiB, one thread, load 14-20, CPU turbo off (2.6 GHz), each row
+run beside the others: to compare within the table only.
+
+| silesia.tar | size | compress | decompress |
+|---|---|---|---|
+| v4, level 10 | 34.96% | 5.7 MB/s | 3361 MB/s |
+| v6, 1 MiB | 32.24% (-7.8%) | 4.0 | 2127 |
+| v5, -ec 10 | 32.43% | 3.8 | 2566 |
+| v7, 1 MiB | 30.43% (-6.2%) | 1.9 | 1906 |
+| v7, 4 MiB | 29.92% (-7.7%) | 1.5 | 1841 |
+
+- Four bits over each sequence's size (seqBits, as v4's pSeq) make dickens
+  and nci smaller too, not only faster to decode.
+- The decoder's first C version, with loops on the match length and a jump
+  on the token's kind, was a quarter slower on mozilla and a fifth on nci
+  (64 KiB window): the exits are mispredicted. Now the copies are of fixed
+  sizes and the kind is a conditional move.
+- cdecl and a `const` record: FPC passes it by value. constref.
+- To do: the decoder against v4's (assembler) at the same window; AVX2
+  copies; two parses share a tree in v7.
+
 Encoder memory: the tree is 8 bytes per position of the window: 8 MiB a
 thread for 1 MiB, 32 for 4 MiB (0.5 today). Hash chains: half.
 
