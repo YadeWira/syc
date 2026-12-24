@@ -18,9 +18,9 @@ for modest hardware.
 |---|---|---|
 | Linux | x86-64, arm64, x86 (32-bit) | CI and release binaries |
 | Windows | x86-64, x86 (32-bit) | CI and release binaries; also tested on Windows 10 |
-| macOS | arm64 (Apple Silicon) | CI and release binaries |
+| macOS | arm64 (Apple Silicon) | theoretical support, untested: it should build, but it is not tested regularly |
 
-CI builds and tests every platform above and checks they all compress to
+CI builds and tests Linux and Windows on every push and checks they all compress to
 the same bytes, also with the Pascal-only build (`-dSYLZ_PUREPASCAL`).
 
 **Status: v1.0.1.** Through 1.x the commands, their options, the exit
@@ -183,7 +183,7 @@ the new format is than the old one, in MB/s, over levels 0-10:
 | Linux arm64 | +3% to +11% | +20% to +31% | +3% to +51% | +23% to +32% |
 | macOS arm64 | +2% to +20% | +17% to +39% | +4% to +59% | +22% to +38% |
 
-(macOS: the average of two runs; its single runs move by ±5%, so one or
+(macOS: measured before its support became theoretical; the average of two runs; its single runs move by ±5%, so one or
 two levels per run, different each time, came out a few percent either
 way.) In both formats every level is also 1.0-1.9 points smaller.
 
@@ -292,10 +292,12 @@ scripts/fpc-i386.sh /opt/fpc-i386                  # Linux x86: a 32-bit FPC
 FPC=/opt/fpc-i386/fpc ./build.sh                   #   (needs gcc-multilib)
 ```
 
-On macOS (`brew install fpc`) `./build.sh` builds as on Linux.
+On macOS (`brew install fpc`) `./build.sh` should build as on Linux
+(theoretical support, untested).
 
-Release binaries: Linux x86-64, arm64 and x86, Windows x86-64 and 32-bit,
-macOS arm64. The macOS ones are not signed: after downloading, run
+Release binaries: Linux x86-64, arm64 and x86, Windows x86-64 and 32-bit.
+v1.0.1 also has macOS arm64 ones, which passed CI; later versions may not.
+They are not signed: after downloading, run
 `xattr -d com.apple.quarantine syc` (or allow it in System Settings ›
 Privacy & Security).
 Setting up the cross compilers: [Building](https://github.com/YadeWira/syc/wiki/Building).
