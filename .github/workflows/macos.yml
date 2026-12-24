@@ -1,0 +1,36 @@
+name: macos
+
+# macOS support is theoretical: GitHub has few macOS runners and this job
+# often gets none ("not acquired").  It is apart from ci.yml so that it
+# neither fails nor holds up the other platforms; no release waits for it.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Free Pascal and the Python checkers
+        run: |
+          brew install fpc
+          pip install pynacl cryptography argon2-cffi
+      - name: Build
+        run: ./build.sh
+      - name: Test
+        run: sh .github/test.sh
+      - name: Compare the hash
+        run: cmp hash.txt .github/hash.expected
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syc-macos-arm64
+          path: |
+            out/syc
+            out/sylzbench
+            out/plugin/macos-arm64/sylz.dylib

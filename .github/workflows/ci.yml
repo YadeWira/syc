@@ -7,8 +7,10 @@ on:
 
 # Every job builds syc, runs the tests and records the SHA-256 of what syc
 # compresses from a fixed sample (.github/test.sh). The last job compares
-# them: the formats give the same bytes on every platform, and the Pascal
-# reference the same bytes as the C and assembler paths.
+# them with .github/hash.expected: the formats give the same bytes on every
+# platform and in every version, and the Pascal reference the same bytes as
+# the C and assembler paths.  (When a new format joins the sample, that file
+# changes with it.)  macOS is apart, in macos.yml: its runners are scarce.
 
 jobs:
   linux-x64:
@@ -80,33 +82,6 @@ jobs:
         with:
           name: hash-linux-x86
           path: hash.txt
-
-  macos-arm64:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install Free Pascal and the Python checkers
-        run: |
-          brew install fpc
-          pip install pynacl cryptography argon2-cffi
-      - name: Build
-        run: ./build.sh
-      - name: Test
-        run: sh .github/test.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hash-macos-arm64
-          path: hash.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: syc-macos-arm64
-          path: |
-            out/syc
-            out/sylzbench
-            out/plugin/macos-arm64/sylz.dylib
 
   windows-x64:
     runs-on: windows-latest
@@ -210,9 +185,10 @@ jobs:
           path: hash.txt
 
   determinism:
-    needs: [linux-x64, linux-arm64, linux-x86, macos-arm64, windows-x64, windows-x86, pascal]
+    needs: [linux-x64, linux-arm64, linux-x86, windows-x64, windows-x86, pascal]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: hash-*
@@ -224,4 +200,8 @@ jobs:
             echo "compressed output differs between platforms" >&2
             exit 1
           fi
-          echo "same bytes on every platform"
+          if [ "$(cat hash-*/* | tr -d '\r' | sort -u)" != "$(cat .github/hash.expected)" ]; then
+            echo "compressed output differs from .github/hash.expected" >&2
+            exit 1
+          fi
+          echo "same bytes on every platform, and the expected ones"
