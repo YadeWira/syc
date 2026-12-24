@@ -14,7 +14,7 @@ rm -rf "$W"
 mkdir -p "$W"
 
 tests="cryptotest sycdedup sylzedge sylzvectors"
-[ -n "$WINDOWS" ] || tests="$tests sylzfuzz"   # sylzfuzz: guard pages via mmap
+[ -n "$WINDOWS" ] || tests="$tests sylzfuzz sylzwinfuzz"   # sylzfuzz: guard pages via mmap
 for t in $tests; do
   # shellcheck disable=SC2086
   "$FPC" -O3 -vewn $FPCOPTS -Fusrc -FUout/units -Foout/units -FEout "tests/$t.pas" >/dev/null
@@ -56,6 +56,10 @@ SYC=$SYC PYTHON=$PY sh tests/clitest.sh "$W/sample" "$W/clitest"
 if [ -z "$WINDOWS" ]; then
   echo '== sylzfuzz'
   out/sylzfuzz 300 "$W/sample" src/*.pas
+  echo '== sylzwinfuzz: formats v6 and v7, and the reference decoder on some of them'
+  mkdir -p "$W/win"
+  out/sylzwinfuzz -d "$W/win" 40 150 "$W/sample" src/*.pas
+  "$PY" tools/sylz_ref.py --check "$W/win"
   echo '== arctest'
   cp -r src "$W/samples"
   cp "$W/sample" "$W/samples/sample.bin"
