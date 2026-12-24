@@ -1,5 +1,5 @@
 { sylzwin (formats v6 and v7) on files: sylzwintest [-b BLOCKLOG] [-w WINLOG]
-  [-ec] [-n] [-r ROUNDS] [-seq BITS] [-far BITS] [-minfar N] [-pascal] FILE...: compresses each in blocks, decodes them back and
+  [-l LEVEL] [-ec] [-n] [-r ROUNDS] [-seq BITS] [-far BITS] [-minfar N] [-pascal] FILE...: compresses each in blocks, decodes them back and
   prints size and speeds; -n: once each way, for a quick check. }
 program sylzwintest;
 
@@ -12,6 +12,7 @@ uses
 var
   blockLog: Integer = 22;
   winLog: Integer = 20;
+  level: Integer = 10;
   ec: Boolean = False;
   rounds: Integer = 9;
   seqBits: Integer = -1;
@@ -64,7 +65,7 @@ begin
   block := SizeInt(1) shl blockLog;
   SetLength(sizes, (n + block - 1) div block);
   SetLength(comp, SylzBound(block) + 16);
-  p := SylzWinDefaults(winLog, ec);
+  p := SylzWinDefaults(winLog, level, ec);
   if seqBits >= 0 then
     p.seqBits := seqBits;
   if farBits >= 0 then
@@ -121,6 +122,7 @@ begin
     case ParamStr(i) of
       '-b': begin Inc(i); blockLog := StrToInt(ParamStr(i)); end;
       '-w': begin Inc(i); winLog := StrToInt(ParamStr(i)); end;
+      '-l': begin Inc(i); level := StrToInt(ParamStr(i)); end;
       '-ec': ec := True;
       '-n': rounds := 1;
       '-r': begin Inc(i); rounds := StrToInt(ParamStr(i)); end;

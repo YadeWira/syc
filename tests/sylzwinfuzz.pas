@@ -223,7 +223,7 @@ begin
   MakeInput(input.p, n);
   if RandBelow(3) > 0 then
     AddFar(input.p, n);
-  p := SylzWinDefaults(16 + RandBelow(6), RandBelow(2) = 0);
+  p := SylzWinDefaults(16 + RandBelow(6), 10, RandBelow(2) = 0);
   p.depth := 1 + RandBelow(40);
   p.minFar := 4 + RandBelow(8);
   p.farBits := RandBelow(12);

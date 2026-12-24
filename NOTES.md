@@ -173,6 +173,27 @@ run beside the others: to compare within the table only.
 Encoder memory: the tree is 8 bytes per position of the window: 8 MiB a
 thread for 1 MiB, 32 for 4 MiB (0.5 today). Hash chains: half.
 
+### In syc: --window (2026-12-24)
+
+`syccodec.pas` stands between the containers and the two codecs. Codec
+byte 3 (streams and archives) for what `--window` writes; syc up to 1.0.1
+says "codec 3 not supported". Blocks of 64 KiB and under, or that do not
+fit, stay v4/v5. Levels 9 (depth 16, matches to 128) and 10 (depth 64, to
+256). The plugins do not carry it.
+
+Peak memory of `syc c` on silesia.tar (whole process; default 4 MiB
+blocks, 16 MiB with -w 16), wall time with other jobs running, no turbo:
+
+| options | size | compress | time | syc t |
+|---|---|---|---|---|
+| -9 -t 4 | 34.97% | 62 MiB | 8.2 s | 9 MiB |
+| -w 1 -9 -t 4 | 32.39% | 109 MiB | 11.6 s | 9 MiB |
+| -w 1 -10 -t 4 | 32.24% | 110 MiB | 14.1 s | 9 MiB |
+| -w 4 -10 -t 4 | 31.61% | 207 MiB | 16.9 s | 9 MiB |
+| -w 16 -10 -t 2 | 30.42% | 368 MiB | 44.6 s | 25 MiB |
+| -w 1 -10 -ec -t 4 | 30.43% | 110 MiB | 28.0 s | 9 MiB |
+| -w 16 -10 -ec -t 2 | 28.95% | 368 MiB | 89.0 s | 25 MiB |
+
 ## The pipeline's memory (2026-12-23)
 
 TPipeline kept 2N slots, each with a raw buffer and a payload buffer of a

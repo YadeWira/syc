@@ -11,7 +11,7 @@ uses
   {$ifdef windows}Windows,{$endif}
   {$ifdef unix}termio,{$endif}
   {$ifdef unix}BaseUnix,{$endif}
-  SysUtils, Classes, Math, sylz, sycui, sycfs;
+  SysUtils, Classes, Math, sylz, syccodec, sycui, sycfs;
 
 const
   MAX_BLOCK   = 512 shl 20;
@@ -123,8 +123,8 @@ type
     seal: array[0..39] of Byte;   { an encrypted block's nonce (24) and tag (16) }
     destructor Destroy; override;
     procedure ReservePayload(size: SizeInt);
-    procedure DoCompress(var ctx: TSylzCtx; level, flags: Integer);
-    procedure DoDecompress(var ctx: TSylzDCtx);
+    procedure DoCompress(var ctx: TCodecCtx; level, flags: Integer);
+    procedure DoDecompress(var ctx: TCodecDCtx);
   end;
 
   { N worker threads and a ring of N + RING_EXTRA slots, which the main
@@ -148,8 +148,8 @@ type
     pipe: TPipeline;
     job: TJob;             { what to do; nil when woken: end }
     startEv: PRTLEvent;
-    ctx: TSylzCtx;
-    dctx: TSylzDCtx;
+    ctx: TCodecCtx;
+    dctx: TCodecDCtx;
     constructor Create(aPipe: TPipeline);
     destructor Destroy; override;
     procedure Execute; override;
@@ -165,11 +165,11 @@ type
     nIdle: Integer;
     queue: array of Integer;           { slots started, not yet taken: a ring }
     qHead, qLen: Integer;
-    ctx: TSylzCtx;                     { the main thread's, with one thread }
-    dctx: TSylzDCtx;
+    ctx: TCodecCtx;                     { the main thread's, with one thread }
+    dctx: TCodecDCtx;
     procedure GiveBack(job: TJob);     { its raw buffer; lock held }
     procedure Dispatch;                { jobs to idle workers; lock held }
-    procedure RunJob(job: TJob; var c: TSylzCtx; var d: TSylzDCtx);
+    procedure RunJob(job: TJob; var c: TCodecCtx; var d: TCodecDCtx);
   public
     jobs: array of TJob;
     doneEv: array of PRTLEvent;
@@ -674,13 +674,13 @@ begin
   payCap := size;
 end;
 
-procedure TJob.DoCompress(var ctx: TSylzCtx; level, flags: Integer);
+procedure TJob.DoCompress(var ctx: TCodecCtx; level, flags: Integer);
 begin
   if noCrc then
     crc := 0
   else
     crc := crc32(0, raw, n);
-  c := SylzCompressEx(ctx, raw, n, payload, payCap, level, flags);
+  c := CodecCompress(ctx, raw, n, payload, payCap, level, flags);
   ok := c >= 0;
   if ok and (c >= n) then
   begin
@@ -690,11 +690,11 @@ begin
   end;
 end;
 
-procedure TJob.DoDecompress(var ctx: TSylzDCtx);
+procedure TJob.DoDecompress(var ctx: TCodecDCtx);
 begin
   if stored then
     Move(payload^, raw^, n)
-  else if SylzDecompressCtx(ctx, payload, payLen, raw, n) <> n then
+  else if CodecDecompress(ctx, payload, payLen, raw, n) <> n then
   begin
     ok := False;
     Exit;
@@ -706,16 +706,16 @@ constructor TWorker.Create(aPipe: TPipeline);
 begin
   pipe := aPipe;
   startEv := RTLEventCreate;
-  SylzCtxInit(ctx);
-  SylzDCtxInit(dctx);
+  CodecCtxInit(ctx);
+  CodecDCtxInit(dctx);
   inherited Create(False);
 end;
 
 destructor TWorker.Destroy;
 begin
   inherited Destroy;
-  SylzCtxFree(ctx);
-  SylzDCtxFree(dctx);
+  CodecCtxFree(ctx);
+  CodecDCtxFree(dctx);
   RTLEventDestroy(startEv);
 end;
 
@@ -752,8 +752,8 @@ begin
   decompressing := aDecompressing;
   level := aLevel;
   flags := aFlags;
-  SylzCtxInit(ctx);
-  SylzDCtxInit(dctx);
+  CodecCtxInit(ctx);
+  CodecDCtxInit(dctx);
   rawEv := RTLEventCreate;
   SetLength(jobs, Slots);
   SetLength(busy, Slots);
@@ -832,8 +832,8 @@ begin
   for i := 0 to nFree - 1 do
     FreeMem(freeRaws[i].p);
   RTLEventDestroy(rawEv);
-  SylzCtxFree(ctx);
-  SylzDCtxFree(dctx);
+  CodecCtxFree(ctx);
+  CodecDCtxFree(dctx);
   DoneCriticalSection(lock);
   inherited Destroy;
 end;
@@ -890,7 +890,7 @@ begin
   end;
 end;
 
-procedure TPipeline.RunJob(job: TJob; var c: TSylzCtx; var d: TSylzDCtx);
+procedure TPipeline.RunJob(job: TJob; var c: TCodecCtx; var d: TCodecDCtx);
 begin
   job.noMemory := False;
   try

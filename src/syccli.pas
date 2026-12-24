@@ -87,7 +87,7 @@ implementation
 
 uses
   {$ifdef windows}Windows,{$endif}
-  sylzhuf, blake2s, syccdc, syccrypto, sycbuild;
+  Math, syccodec, sylzhuf, blake2s, syccdc, syccrypto, sycbuild;
 
 {$ifdef windows}
 
@@ -135,7 +135,7 @@ end;
 {$endif}
 
 type
-  TOptId = (oLevel, oEc, oFormat, oBlock, oThreads, oOut, oStdout, oForce, oRm,
+  TOptId = (oLevel, oEc, oFormat, oWindow, oBlock, oThreads, oOut, oStdout, oForce, oRm,
     oCd, oExclude, oNoDedup, oNoDelete, oAll, oNull, oLong, oSkip, oUntil, oNoPerms, oNoOwner,
     oRaw, oSize, oPassword, oPasswordFile, oNewPassword, oNewPasswordFile, oVisibleNames, oKdfMem, oKdfMemMax, oProgress, oNoProgress,
     oLevels, oTime, oStats, oDebug, oPaths, oColor, oQuiet, oVerbose, oHelp);
@@ -148,10 +148,11 @@ type
   end;
 
 const
-  OPTION_DEFS: array[0..39] of TOptDef = (
+  OPTION_DEFS: array[0..40] of TOptDef = (
     (id: oLevel;   short: '';   long: 'level';      value: True;  cmds: 'acb'),
     (id: oEc;      short: 'ec'; long: 'ec';         value: False; cmds: 'acb'),
     (id: oFormat;  short: 'F';  long: 'format';     value: True;  cmds: 'acb'),
+    (id: oWindow;  short: 'w';  long: 'window';     value: True;  cmds: 'acb'),
     (id: oBlock;   short: 'b';  long: 'block-size'; value: True;  cmds: 'acb'),
     (id: oThreads; short: 't';  long: 'threads';    value: True;  cmds: 'axcdt'),
     (id: oOut;     short: 'o';  long: 'out';        value: True;  cmds: 'xcd'),
@@ -412,6 +413,9 @@ begin
     + 'by their Huffman codes', [SYLZ_EC_MAXLEVEL, SYLZ_EC_SHIFT, SYLZ_MAXLEVEL]));
   Opt('-F, --format N', 'the sylz block format: 4 (default; 5 with -ec), read by syc 0.7.0 and '
     + 'later; or 2 (3 with -ec), larger and slower but read by every syc since 0.2.14');
+  Opt('-w, --window MIB', 'look for repeats up to 1, 2, 4, 8 or 16 MiB back, not 64 KiB '
+    + '(sylz format v6; v7 with -ec): smaller, slower both ways, more memory to compress; '
+    + 'levels 9 (default with it) and 10; read by syc 1.1.0 and later');
 end;
 
 procedure PasswordUsage(cmd: Char);
@@ -547,6 +551,8 @@ begin
           + 'level N)');
         Opt('-ec, --ec', 'entropy-coded literals (format v5; v3 with -F 2)');
         Opt('-F, --format N', 'the sylz block format: 4 (default; 5 with -ec) or 2');
+        Opt('-w, --window MIB', 'a window of 1, 2, 4, 8 or 16 MiB (format v6; v7 with -ec), '
+          + 'levels 9 and 10');
         Opt('--time SECONDS', 'least time per measurement, default 1');
         Opt('-b, --block-size MIB', Format('blocks of MIB, as syc c makes them; default: FILE '
           + 'as one block (up to %d MiB)', [MAX_BLOCK shr 20]));
@@ -876,6 +882,14 @@ begin
           end;
           fmtEc := Ord(value[Length(value)] in ['3', '5']);
         end;
+      oWindow:
+        begin
+          k := IntArg(shown, value, 1, 16);
+          if k and (k - 1) <> 0 then
+            UsageError(Format('%s takes 1, 2, 4, 8 or 16 (MiB), not %d', [shown, k]));
+          opts.flags := (opts.flags and not WINDOW_MASK)
+            or ((20 + BsrDWord(DWord(k))) shl WINDOW_SHIFT);
+        end;
       oBlock: opts.blockMiB := IntArg(shown, value, 1, MAX_BLOCK shr 20);
       oThreads: opts.threads := IntArg(shown, value, 1, MAX_THREADS);
       oOut:
@@ -991,6 +1005,26 @@ begin
     UsageError(Format('--paths (or SYC_PATHS) takes auto, c or pascal, not "%s"', [paths]));
   if (opts.flags and SYLZ_ENTROPY <> 0) and (opts.level > SYLZ_EC_MAXLEVEL) then
     UsageError(Format('with -ec the levels are %d..%d', [SYLZ_MINLEVEL, SYLZ_EC_MAXLEVEL]));
+  if CodecWindow(opts.flags) > 0 then
+  begin
+    { the formats with a window are v4 and v5's, and their encoder is the
+      optimal parser of the two top levels }
+    if opts.flags and SYLZ_V4 = 0 then
+      UsageError('--window needs format 4 or 5: not with -F 2');
+    if not opts.levelSet then
+      opts.level := WINDOW_MINLEVEL
+    else if opts.level < WINDOW_MINLEVEL then
+      UsageError(Format('--window goes with levels %d and %d, not %d',
+        [WINDOW_MINLEVEL, SYLZ_MAXLEVEL, opts.level]));
+    for j := 0 to High(opts.benchLevels) do
+      if opts.benchLevels[j] < WINDOW_MINLEVEL then
+        UsageError(Format('--window goes with levels %d and %d, not %d',
+          [WINDOW_MINLEVEL, SYLZ_MAXLEVEL, opts.benchLevels[j]]));
+    { matches do not leave their block }
+    k := 1 shl (CodecWindow(opts.flags) - 20);
+    if (opts.blockMiB > 0) and (opts.blockMiB < k) then
+      UsageError(Format('a window of %d MiB needs blocks of %d MiB at least (-b %d)', [k, k, k]));
+  end;
   if (opts.cmd in ['c', 'd']) and (opts.outPath <> '') and (Length(opts.operands) > 1) then
     UsageError('-o takes one input only');
   if (opts.outPath <> '') and opts.toStdout then
@@ -1030,6 +1064,8 @@ begin
       opts.blockMiB := DEFAULT_ARCHIVE_BLOCK_MIB
     else
       opts.blockMiB := DEFAULT_STREAM_BLOCK_MIB;
+  if (opts.blockMiB > 0) and (CodecWindow(opts.flags) > 0) then
+    opts.blockMiB := Max(opts.blockMiB, 1 shl (CodecWindow(opts.flags) - 20));
   case opts.cmd of
     'a': if Length(opts.operands) < 2 then
            UsageError('syc a needs an ARCHIVE and at least one PATH');

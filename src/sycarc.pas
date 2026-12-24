@@ -31,7 +31,7 @@ implementation
 uses
   {$ifdef unix}BaseUnix,{$endif}
   {$ifdef windows}Windows,{$endif}
-  Math, sylz, blake2s, syccdc, syccrypto, sycblocks, sycui, sycenc, sycfs, sycfmt;
+  Math, sylz, syccodec, blake2s, syccdc, syccrypto, sycblocks, sycui, sycenc, sycfs, sycfmt;
 
 { ── small helpers ──────────────────────────────────────────────────────── }
 
@@ -958,7 +958,7 @@ end;
 procedure TAdder.WriteIndexAndCommit(vstart: Int64);
 var
   b: TByteBuf;
-  ctx: TSylzCtx;
+  ctx: TCodecCtx;
   dst: array of Byte;
   c: SizeInt;
   crc: UInt32;
@@ -976,11 +976,11 @@ begin
   if b.len > MAX_BLOCK then
     Fail(EXIT_FATAL, 'the index is over 512 MiB: too many files for one version');
   SetLength(dst, SylzBound(b.len) + 1);
-  SylzCtxInit(ctx);
+  CodecCtxInit(ctx);
   try
-    c := SylzCompressEx(ctx, @b.data[0], b.len, @dst[0], Length(dst), opts.level, opts.flags);
+    c := CodecCompress(ctx, @b.data[0], b.len, @dst[0], Length(dst), opts.level, opts.flags);
   finally
-    SylzCtxFree(ctx);
+    CodecCtxFree(ctx);
   end;
   istart := pos;
   fout.WriteBuffer(INDEX_MAGIC[1], 4);
@@ -1362,7 +1362,7 @@ var
   ih: array[0..4 + BLOCKHDR_SIZE - 1] of Byte;
   rawLen, packedField, sum, payLen: UInt32;
   payload, raw: array of Byte;
-  ctx: TSylzDCtx;
+  ctx: TCodecDCtx;
   i, j, nf: SizeInt;
   f: Int64;
   p, blockRaw, firstFrag, total: Int64;
@@ -1382,7 +1382,7 @@ begin
   begin
     if (head[17] <> 0) or (head[18] <> 0) or (head[19] <> 0) then
       Corrupt(Format('version %d: bad header', [k + 1]));
-    if not (head[16] in [CODEC_SYLZ, CODEC_SYLZ4]) then
+    if not CodecKnown(head[16]) then
       Corrupt(Format('version %d: codec %d not supported by syc %s', [k + 1, head[16], SYC_VERSION]));
   end;
   v^.vnum := LEtoN(PUInt32(@head[4])^);
@@ -1442,9 +1442,9 @@ begin
     Move(payload[0], raw[0], rawLen)
   else
   begin
-    SylzDCtxInit(ctx);
+    CodecDCtxInit(ctx);
     try
-      if SylzDecompressCtx(ctx, @payload[0], payLen, @raw[0], rawLen) <> SizeInt(rawLen) then
+      if CodecDecompress(ctx, @payload[0], payLen, @raw[0], rawLen) <> SizeInt(rawLen) then
       begin
         if (fmt >= 2) and (head[16] = CODEC_SYLZ4) then
           Corrupt(Format('version %d: corrupt index (or blocks of format v4/v5 written by '
@@ -1452,7 +1452,7 @@ begin
         Corrupt(Format('version %d: corrupt index', [k + 1]));
       end;
     finally
-      SylzDCtxFree(ctx);
+      CodecDCtxFree(ctx);
     end;
   end;
   if not indexEnc and (crc32(0, @raw[0], rawLen) <> sum) then
@@ -1961,6 +1961,8 @@ begin
       begin
         vheadSize := VHEAD_SIZE_1;
         { format 1 has no codec byte: its blocks are v2 or v3 }
+        if CodecWindow(a.opts.flags) > 0 then
+          Fail(EXIT_USAGE, arcPath + ': an archive of format 1 takes no --window (a new one does)');
         a.opts.flags := a.opts.flags and not SYLZ_V4;
       end
       else
@@ -1970,9 +1972,7 @@ begin
       PUInt32(@vhead[4])^ := NtoLE(vnum);
       if not (fmt in [ARC_FMT_ENC, ARC_FMT_ENC2]) then
         PInt64(@vhead[8])^ := NtoLE(UnixNow);   { formats 3, 4: 0, the time is in the index }
-      vhead[16] := CODEC_SYLZ;   { format 2 only: format 1 ends before }
-      if a.opts.flags and SYLZ_V4 <> 0 then
-        vhead[16] := CODEC_SYLZ4;
+      vhead[16] := CodecOf(a.opts.flags);   { format 2 only: format 1 ends before }
       if a.enc then
         Move(vhead, a.sealer.vhead, VHEAD_SIZE);
       a.fout.WriteBuffer(vhead, vheadSize);

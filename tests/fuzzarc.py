@@ -166,6 +166,8 @@ def make_seeds(syc, work):
     archives = [
         ('p', [], ['v1', 'v2', 'v3']),
         ('ec9', ['-ec', '-9'], ['v1', 'v2', 'v3']),
+        ('w1', ['-w', '1'], ['v1', 'v2', 'v3']),
+        ('w1ec', ['-w', '1', '-ec', '-b', '1'], ['big1', 'big2']),
         ('f2', ['-F', '2', '-4'], ['v1', 'v2', 'v3']),
         ('f2ec', ['-F', '2', '-ec'], ['v1', 'v2', 'v3']),
         ('big', ['-b', '1', '-3'], ['big1', 'big2']),
@@ -185,6 +187,7 @@ def make_seeds(syc, work):
             exp.append(state(os.path.join(tmp, v)))
         seeds.append((name + '.syc', 'arc', PW if '-p' + PW in opts else None, exp))
     streams = [('s', [], 'stream.bin'), ('sec', ['-ec', '-10'], 'stream.bin'),
+               ('sw1', ['-w', '1'], 'stream.bin'), ('sw1ec', ['-w', '1', '-ec'], 'stream.bin'),
                ('sf2', ['-F', '2'], 'stream.bin'), ('sf2ec', ['-F', '2', '-ec'], 'stream.bin'),
                ('sbig', ['-b', '1', '-2'], 'streambig.bin'), ('senc', pwo, 'stream.bin'),
                ('sencbig', pwo + ['-b', '1'], 'streambig.bin')]

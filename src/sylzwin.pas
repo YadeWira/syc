@@ -65,8 +65,8 @@ type
     lits: PByte;
   end;
 
-{ The parameters syc uses for a window of 2^winLog. }
-function SylzWinDefaults(winLog: Integer; entropy: Boolean): TSylzWinParams;
+{ The parameters syc uses for a window of 2^winLog at level 9 or 10. }
+function SylzWinDefaults(winLog, level: Integer; entropy: Boolean): TSylzWinParams;
 
 procedure SylzWinCtxInit(out ctx: TSylzWinCtx);
 procedure SylzWinCtxFree(var ctx: TSylzWinCtx);
@@ -1521,12 +1521,21 @@ end;
 
 { ── the encoder's interface ──────────────────────────────────────────────── }
 
-function SylzWinDefaults(winLog: Integer; entropy: Boolean): TSylzWinParams;
+function SylzWinDefaults(winLog, level: Integer; entropy: Boolean): TSylzWinParams;
 begin
   Result.winLog := winLog;
-  Result.depth := 64;
-  Result.maxLen := 256;
-  Result.sufficient := 256;
+  if level >= 10 then
+  begin
+    Result.depth := 64;
+    Result.maxLen := 256;
+    Result.sufficient := 256;
+  end
+  else
+  begin
+    Result.depth := 16;
+    Result.maxLen := 128;
+    Result.sufficient := 128;
+  end;
   Result.minFar := 8;
   Result.farBits := 8;
   Result.seqBits := 4;

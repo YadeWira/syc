@@ -149,4 +149,22 @@ done
 "$PY" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read().replace(b"\r",b"")).hexdigest())' \
   "$W/hashes" > hash.txt
 cat "$W/hashes"
+# a second line for formats v6 and v7 (--window), by itself: the first one
+# stays the frozen formats' check
+for w in 1 4; do
+  for L in 9 10; do
+    for ec in '' -ec; do
+      for raw in '' --raw; do
+        # shellcheck disable=SC2086
+        "$SYC" c -q -f $raw -w $w $ec -$L -o "$W/c" "$W/sample"
+        [ -n "$raw" ] || { "$SYC" d -q -f -o "$W/d" "$W/c"; cmp "$W/d" "$W/sample"; }
+        "$PY" -c 'import hashlib,sys; f,n=sys.argv[1:]; print(hashlib.sha256(open(f,"rb").read()).hexdigest(), n)' \
+          "$W/c" "-w $w-$L$ec$raw" >> "$W/hashesw"
+      done
+    done
+  done
+done
+"$PY" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read().replace(b"\r",b"")).hexdigest())' \
+  "$W/hashesw" >> hash.txt
+cat "$W/hashesw"
 echo "all: $(cat hash.txt)"
