@@ -32,7 +32,7 @@ syc v0.1.x was a Rust archiver; its sources are archived in
 **Compatibility:** every later syc reads what an earlier one wrote, back
 to 0.2.2; a frozen format never changes; `syc a` appends in the archive's
 own format, and no format stops being read within 1.x. CI reads files
-written by the released binaries of 0.2.2 to 0.9.0 (`tests/compat/`) on
+written by the released binaries of 0.2.2 to 1.1.0 (`tests/compat/`) on
 every platform. The whole promise:
 [Versioning and releases](https://github.com/YadeWira/syc/wiki/Versioning-and-releases#compatibility).
 

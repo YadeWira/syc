@@ -3,7 +3,8 @@
 (tests/compat/, written once by make.sh with those versions' binaries):
 every stream decodes to the data, every archive gives, version by
 version, the files (contents and mtimes) and directories of MANIFEST.json,
-and syc t passes on each. The reference reader (tools/syc_ref.py) reads
+and syc t passes on each. The *-far* files (make-far.sh) go by
+MANIFEST-far.json. The reference reader (tools/syc_ref.py) reads
 them too when REF=1 (it needs PyNaCl).
 
     check.py SYC WORKDIR
@@ -33,6 +34,7 @@ def state(d):
 def main():
     syc, work = sys.argv[1], sys.argv[2]
     m = json.load(open(os.path.join(here, 'MANIFEST.json')))
+    far = json.load(open(os.path.join(here, 'MANIFEST-far.json')))
     pw = ['-p' + m['password']]
     ref = os.environ.get('REF') == '1'
     os.makedirs(work, exist_ok=True)
@@ -44,15 +46,16 @@ def main():
     for name in sorted(os.listdir(here)):
         path = os.path.join(here, name)
         enc = pw if '-enc' in name else []
+        want_of = far if '-far' in name else m
         if name.endswith('.sylz'):
             n += 1
             r = run('d', '-q', *enc, '-O', path)
-            if r.returncode != 0 or hashlib.sha256(r.stdout).hexdigest() != m['stream']:
+            if r.returncode != 0 or hashlib.sha256(r.stdout).hexdigest() != want_of['stream']:
                 print('FAIL: %s: d exit %d, %s' % (name, r.returncode, r.stderr.decode().strip()))
                 bad += 1
         elif name.endswith('.syc'):
             n += 1
-            for v, want in enumerate(m['versions'], 1):
+            for v, want in enumerate(want_of['versions'], 1):
                 out = os.path.join(work, name + '-%d' % v)
                 shutil.rmtree(out, ignore_errors=True)
                 r = run('x', '-q', *enc, '-u', str(v), '-o', out, path)
@@ -78,7 +81,7 @@ def main():
             if r.returncode != 0:
                 print('FAIL: %s: the reference reader: %s' % (name, r.stdout.decode().strip()))
                 bad += 1
-    print('compat: %d files written by syc 0.2.2 to 0.9.0, %s' % (n, 'FAILED' if bad else 'all read'))
+    print('compat: %d files written by syc 0.2.2 to 1.1.0, %s' % (n, 'FAILED' if bad else 'all read'))
     return 1 if bad else 0
 
 

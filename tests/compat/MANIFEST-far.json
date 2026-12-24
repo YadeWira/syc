@@ -1,0 +1,14 @@
+{
+ "stream": "6af775cbd15c40547e6a063f1be0bf84f5f946c95546fd9f83e1b75507ac98d3",
+ "versions": [
+  {
+   "tree/": "dir",
+   "tree/far.bin": "06797c753ad6858a71d3855e470151e411c7f673ffc9764362147d88d686bade 1767341045"
+  },
+  {
+   "tree/": "dir",
+   "tree/far.bin": "06797c753ad6858a71d3855e470151e411c7f673ffc9764362147d88d686bade 1767341045",
+   "tree/new.txt": "ae1d2af33632fd47fa8437fca3767b3efaa9dd4b04cf4e4e031e2afe54a627e6 1767341045"
+  }
+ ]
+}
