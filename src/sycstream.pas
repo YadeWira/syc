@@ -1,7 +1,8 @@
 { sycstream — syc c / d / t: one file (or stdin) as a .sylz stream.
 
     stream := "SYZ0" 4 codec:u8 level:u8 block* end
-              codec 1 = sylz (format v2 or v3 blocks), 2 = sylz (v4 or
+              codec 1 = sylz (format v2 or v3 blocks), 3 = sylz (v6 or v7
+              too: syccodec.pas), 2 = sylz (v4 or
               v5 blocks, frozen at syc 0.8.0); level is what the
               writer used, for information. Versions 1-3 (syc 0.2.2-0.3.4)
               have no codec byte and are read too: 3 = v2 or v3 blocks, 2 =
@@ -21,7 +22,7 @@ interface
 
 uses
   {$ifdef unix}BaseUnix,{$endif}
-  SysUtils, Classes, Math, sylz, syccrypto, sycblocks, sycui, syccli, sycenc, sycarc;
+  SysUtils, Classes, Math, sylz, syccodec, syccrypto, sycblocks, sycui, syccli, sycenc, sycarc;
 
 { runs syc c, d or t on every operand; returns the exit code }
 function RunStreamCommand(const opts: TOptions): Integer;
@@ -41,9 +42,6 @@ const
                         (syc 0.2.2-); 0 was sylz v1 (syc 0.2.0-0.2.1) }
   FORMAT_ENC1  = 5;   { 5: encrypted, syc 0.5.0-0.9.x (wiki: syc encryption) }
   FORMAT_ENC   = 6;   { 6: encrypted, a key record with its key check }
-  CODEC_SYLZ   = 1;
-  CODEC_SYLZ4  = 2;   { sylz blocks of formats v2 to v5 (syc 0.7.0-; 0.6.0 wrote an
-                        earlier layout of v4/v5, which is not read) }
   STORED_FLAG  = UInt32($80000000);
   PAYLOAD_MASK = UInt32($7FFFFFFF);
 
@@ -98,15 +96,6 @@ begin
 end;
 
 { the header's bytes, as the key record's AAD takes them }
-{ The codec byte for what these flags write. }
-function CodecOf(flags: Integer): Byte;
-begin
-  if flags and SYLZ_V4 <> 0 then
-    Result := CODEC_SYLZ4
-  else
-    Result := CODEC_SYLZ;
-end;
-
 function StreamPrefix(version, codec, level: Byte): TBytes;
 begin
   Result := nil;
@@ -303,7 +292,7 @@ begin
   { version 4 and up: hdr[5] is the codec; the level byte follows }
   if hdr[4] >= 4 then
   begin
-    if not (hdr[5] in [CODEC_SYLZ, CODEC_SYLZ4]) then
+    if not CodecKnown(hdr[5]) then
       Fail(EXIT_CORRUPT, Format('%s: codec %d not supported by syc %s', [name, hdr[5], SYC_VERSION]));
     if ReadFull(fin, @hdr[6], 1) <> 1 then
       Fail(EXIT_CORRUPT, name + ': truncated');
@@ -405,14 +394,14 @@ begin
 end;
 
 { --raw: the whole input (at most MAX_BLOCK bytes) as one bare sylz block,
-  what SylzCompressEx returns (the zpaq-std plugins' compress()): no
+  what CodecCompress returns (the zpaq-std plugins' compress()): no
   header, size or CRC. }
 procedure CompressRaw(fin, fout: TStream; const opts: TOptions; const name: string;
   out total, written: Int64);
 var
   src, dst: array of Byte;
   n, c: SizeInt;
-  ctx: TSylzCtx;
+  ctx: TCodecCtx;
 begin
   { as big as the input, when its size is known (a pipe: grown as it
     comes, up to the limit) }
@@ -433,11 +422,11 @@ begin
     Fail(EXIT_USAGE, Format('%s: --raw takes at most %d MiB (one block)', [name, MAX_BLOCK shr 20]));
   SetLength(src, n + 1);
   SetLength(dst, SylzBound(n) + 1);
-  SylzCtxInit(ctx);
+  CodecCtxInit(ctx);
   try
-    c := SylzCompressEx(ctx, @src[0], n, @dst[0], Length(dst), opts.level, opts.flags);
+    c := CodecCompress(ctx, @src[0], n, @dst[0], Length(dst), opts.level, opts.flags);
   finally
-    SylzCtxFree(ctx);
+    CodecCtxFree(ctx);
   end;
   if c < 0 then
     Fail(EXIT_FATAL, name + ': compression failed');
@@ -459,7 +448,7 @@ begin
   if n = Length(src) then
     Fail(EXIT_CORRUPT, Format('%s: longer than a block of %d bytes can be', [name, size]));
   SetLength(dst, size + 1);
-  if SylzDecompress(@src[0], n, @dst[0], size) <> size then
+  if CodecDecompressOnce(@src[0], n, @dst[0], size) <> size then
     Fail(EXIT_CORRUPT, Format('%s: not a sylz block of %d bytes (corrupt, or another --size)',
       [name, size]));
   if fout <> nil then
@@ -469,7 +458,10 @@ end;
 
 function EcNote(flags: Integer): string;
 begin
-  Result := Format(' (sylz format v%d)', [SylzFlagsFormat(flags)]);
+  Result := Format(' (sylz format v%d)', [CodecFlagsFormat(flags)]);
+  if CodecWindow(flags) > 0 then
+    Result := Format(' (sylz format v%d, window %d MiB)',
+      [CodecFlagsFormat(flags), 1 shl (CodecWindow(flags) - 20)]);
   if flags and SYLZ_ENTROPY <> 0 then
     Result := ' -ec' + Result;
 end;
@@ -733,7 +725,7 @@ var
   first: array[0..3] of Byte;
   rawLen, packedField, sum, payLen, gen, bestGen, memKiB: UInt32;
   blocks, nStored, raw, at, pos, extra: Int64;
-  nFmt: array['2'..'5'] of Int64;   { blocks of each sylz format }
+  nFmt: array['2'..'7'] of Int64;   { blocks of each sylz format }
   c: Char;
   enc, pretty: Boolean;
   what, kind, codecWhat: string;
@@ -762,7 +754,7 @@ begin
       between them }
     if hdr[4] >= 4 then
     begin
-      if not (hdr[5] in [CODEC_SYLZ, CODEC_SYLZ4]) then
+      if not CodecKnown(hdr[5]) then
         Fail(EXIT_CORRUPT, Format('%s: codec %d not supported by syc %s', [path, hdr[5], SYC_VERSION]));
       Need(@hdr[6], 1);
     end
@@ -772,7 +764,9 @@ begin
     extra := 0;
     codecWhat := 'codec sylz';
     if (hdr[4] >= 4) and (hdr[5] = CODEC_SYLZ4) then
-      codecWhat := 'codec sylz (block formats v4 and v5)';
+      codecWhat := 'codec sylz (block formats v4 and v5)'
+    else if (hdr[4] >= 4) and (hdr[5] = CODEC_SYLZW) then
+      codecWhat := 'codec sylz (block formats v6 and v7: a big window)';
     if enc then
     begin
       { the key record: "SYCK", flags, then two slots; the one of the
@@ -807,7 +801,7 @@ begin
 
     blocks := 0;
     nStored := 0;
-    for c := '2' to '5' do
+    for c := '2' to '7' do
       nFmt[c] := 0;
     raw := 0;
     while True do
@@ -842,7 +836,7 @@ begin
         if payLen >= 4 then
         begin
           Need(@first[0], 4);
-          kind := Format('sylz v%d', [SylzBlockFormat(@first[0], 4)]);
+          kind := Format('sylz v%d', [CodecBlockFormat(@first[0], 4)]);
         end;
         Inc(nFmt[kind[Length(kind)]]);
       end;
@@ -860,8 +854,8 @@ begin
     else
     begin
       what := what + ' (';
-      for c := '2' to '5' do
-        if (nFmt[c] > 0) or ((c <= '3') and (nFmt['4'] + nFmt['5'] = 0)) then
+      for c := '2' to '7' do
+        if (nFmt[c] > 0) or ((c <= '3') and (nFmt['4'] + nFmt['5'] + nFmt['6'] + nFmt['7'] = 0)) then
           what := what + Format('%d sylz v%s, ', [nFmt[c], c]);
       what := what + Format('%d stored)', [nStored]);
     end;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sylz_ref.py - a reference decoder for sylz blocks, formats v2 to v5.
+"""sylz_ref.py - a reference decoder for sylz blocks, formats v2 to v7.
 
 Written from the format description (the wiki's sylz-format page) for
 clarity, not speed: an oracle to check other decoders against (zpaq-std
@@ -95,6 +95,9 @@ TOKENS4 = [
     0x1020600, 0x1020700, 0x1020800, 0x1020900, 0x1000000, 0x1020400, 0x2020400, 0x2000200,
 ]
 OFF4 = 0x20000
+FAR = 0x10000      # with OFF4, formats v6 and v7: a far offset, 3 bytes
+MARK6 = 0x70000000
+MARK7 = 0xF0000000
 LLEXT4 = 0x1000000
 MLEXT4 = 0x2000000
 MINREP = 2
@@ -285,16 +288,21 @@ def decode_chunk(b, i, c, v5):
     return bytes(out), p
 
 
-# ── formats v4 and v5 ─────────────────────────────────────────────────────
+# ── formats v4 and v5; v6 and v7, their far offsets ─────────────────────────────────────────────────────
 
-def table_entry(v):
+def table_entry(v, wide):
     """A chunk table's 16-bit entry as a TOKENS4 value."""
+    far = wide and (v >> 12) & 1
+    if far:
+        v &= ~0x1000
+        if v & 0x800:
+            raise SylzError("a far entry at the previous offset")
     ll = v & 31
     ml = (v >> 5) & 63
     if v >> 12 or (ll > 16 and ll != 31) or (ml > 32 and ml != 63):
         raise SylzError("malformed table entry")
     prev = (v >> 11) & 1
-    e = 0 if prev else OFF4
+    e = 0 if prev else OFF4 | FAR if far else OFF4
     e |= LLEXT4 if ll == 31 else ll
     if ml == 63:
         e |= MLEXT4 | (MINREP if prev else MINMATCH) << 8
@@ -303,8 +311,11 @@ def table_entry(v):
     return e
 
 
-def decode_block4(b, n):
-    """A format v4 or v5 block of n decoded bytes."""
+def decode_block4(b, n, wide=False):
+    """A format v4 or v5 block of n decoded bytes; wide: what follows the
+    mark of a v6 or v7 block, whose offset stream has near offsets of 2
+    bytes and far ones of 3, and whose offset count is in bytes."""
+    unit = 1 if wide else 2
     hdr = u32(b, 0)
     one = hdr & 0x20000000   # one chunk, no chunk header, no count bytes
     tok_len = hdr & 0x3FFF if one else hdr & 0x1FFFFFFF
@@ -317,7 +328,7 @@ def decode_block4(b, n):
         off_count = (hdr >> 14) & 0x3FFF
         if hdr & 0x10000000 and tok_len == 0:
             raise SylzError("an update flag with no token bytes")
-        if off_count > (len(b) - i) // 2:
+        if off_count > (len(b) - i) // unit:
             raise SylzError("offsets past the block")
     elif tok_len:
         # the offsets' count: 1 to 5 bytes, 7 bits each, low bits first
@@ -333,10 +344,10 @@ def decode_block4(b, n):
             shift += 7
             if v < 128:
                 break
-        if off_count > (len(b) - i) // 2:
+        if off_count > (len(b) - i) // unit:
             raise SylzError("offsets past the block")
-    offs = b[i:i + 2 * off_count]
-    i += 2 * off_count
+    offs = b[i:i + unit * off_count]
+    i += unit * off_count
     if hdr >> 31:
         lits, i = decode_literal_section(b, i, n, True)
         if i != len(b):
@@ -373,7 +384,7 @@ def decode_block4(b, n):
             if tok_end - c < 3 * count:
                 raise SylzError("truncated table update")
             for k in range(count):
-                table[b[c]] = table_entry(b[c + 1] | b[c + 2] << 8)
+                table[b[c]] = table_entry(b[c + 1] | b[c + 2] << 8, wide)
                 c += 3
         cend = tok_end if one else c + (chdr >> 2)
         if cend > tok_end:
@@ -397,10 +408,11 @@ def decode_block4(b, n):
                         if v != 255:
                             break
             if e & OFF4:
-                if len(offs) - op < 2:
+                size = 3 if e & FAR else 2
+                if len(offs) - op < size:
                     raise SylzError("no offset left")
-                dist = (offs[op] | offs[op + 1] << 8) + 1
-                op += 2
+                dist = int.from_bytes(offs[op:op + size], "little") + 1
+                op += size
             if ll > len(lits) - lp or ll > n - len(out):
                 raise SylzError("literal run too long")
             out += lits[lp:lp + ll]
@@ -433,8 +445,13 @@ def decode_literal_section(b, i, n, v5):
 
 
 def decode_block(b, n):
-    """One sylz block (v2 to v5) of n decoded bytes."""
+    """One sylz block (v2 to v7) of n decoded bytes."""
     hdr = u32(b, 0)
+    if hdr in (MARK6, MARK7):
+        inner = u32(b, 4)
+        if not inner & 0x40000000 or (inner ^ hdr) >> 31:
+            raise SylzError("the header does not go with the mark")
+        return decode_block4(b[4:], n, True)
     if hdr & 0x40000000:
         return decode_block4(b, n)
     ctrl_len = hdr & 0x7FFFFFFF

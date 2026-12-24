@@ -14,7 +14,7 @@ rm -rf "$W"
 mkdir -p "$W"
 
 tests="cryptotest sycdedup sylzedge sylzvectors"
-[ -n "$WINDOWS" ] || tests="$tests sylzfuzz"   # sylzfuzz: guard pages via mmap
+[ -n "$WINDOWS" ] || tests="$tests sylzfuzz sylzwinfuzz"   # sylzfuzz: guard pages via mmap
 for t in $tests; do
   # shellcheck disable=SC2086
   "$FPC" -O3 -vewn $FPCOPTS -Fusrc -FUout/units -Foout/units -FEout "tests/$t.pas" >/dev/null
@@ -56,6 +56,10 @@ SYC=$SYC PYTHON=$PY sh tests/clitest.sh "$W/sample" "$W/clitest"
 if [ -z "$WINDOWS" ]; then
   echo '== sylzfuzz'
   out/sylzfuzz 300 "$W/sample" src/*.pas
+  echo '== sylzwinfuzz: formats v6 and v7, and the reference decoder on some of them'
+  mkdir -p "$W/win"
+  out/sylzwinfuzz -d "$W/win" 40 150 "$W/sample" src/*.pas
+  "$PY" tools/sylz_ref.py --check "$W/win"
   echo '== arctest'
   cp -r src "$W/samples"
   cp "$W/sample" "$W/samples/sample.bin"
@@ -145,4 +149,22 @@ done
 "$PY" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read().replace(b"\r",b"")).hexdigest())' \
   "$W/hashes" > hash.txt
 cat "$W/hashes"
+# a second line for formats v6 and v7 (--window), by itself: the first one
+# stays the frozen formats' check
+for w in 1 4; do
+  for L in 9 10; do
+    for ec in '' -ec; do
+      for raw in '' --raw; do
+        # shellcheck disable=SC2086
+        "$SYC" c -q -f $raw -w $w $ec -$L -o "$W/c" "$W/sample"
+        [ -n "$raw" ] || { "$SYC" d -q -f -o "$W/d" "$W/c"; cmp "$W/d" "$W/sample"; }
+        "$PY" -c 'import hashlib,sys; f,n=sys.argv[1:]; print(hashlib.sha256(open(f,"rb").read()).hexdigest(), n)' \
+          "$W/c" "-w $w-$L$ec$raw" >> "$W/hashesw"
+      done
+    done
+  done
+done
+"$PY" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read().replace(b"\r",b"")).hexdigest())' \
+  "$W/hashesw" >> hash.txt
+cat "$W/hashesw"
 echo "all: $(cat hash.txt)"

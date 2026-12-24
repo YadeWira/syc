@@ -70,6 +70,130 @@ Test data lives outside the repo, in `/mnt/IA_LAB/agentes/syc/`
 (`silesia/`, `silesia.tar`, `mixed/` + `mixed.tar` (the table's training
 mix), and `lzbench/` built from source).
 
+## A bigger window: what it would give (2026-12-23, estimate, no format yet)
+
+For 1.1.0, an optional format v6/v7 (v4/v5 with a longer reach). Idea: one
+of a token table entry's free bits (12) says *far offset*, 3 bytes instead
+of 2 (distances to 2^24); the rest as v4/v5.
+
+`tools/window_est.c` (gcc -O2 -march=native -fopenmp, -lm) parses blocks of
+4 MiB with a binary tree of depth 64 and an optimal parse under that cost
+model, and decodes its sequences with a plain loop (no tokens or Huffman).
+It lands near syc's real level 10 with W = 64 KiB: 34.56% against 34.96%
+(v4), 32.22% against 32.43% (v5). "Careful" = far matches of 8 bytes and
+up, priced 1 byte above their size.
+
+| silesia.tar | v4-like | v5-like | copy loop, v5-like |
+|---|---|---|---|
+| 64 KiB | 34.56% | 32.22% | 3405 MB/s |
+| 256 KiB | 33.10% (-4.2%) | 31.28% (-2.9%) | |
+| 1 MiB | 31.65% (-8.4%) | 30.21% (-6.2%) | 2060 |
+| 1 MiB, careful | 32.22% (-6.8%) | 30.56% (-5.1%) | 2822 |
+| 4 MiB | 30.95% (-10.4%) | 29.65% (-8.0%) | 2122 |
+| 4 MiB, careful | | 30.07% (-6.7%) | 2480 |
+
+Mixed corpus, careful: 1 MiB -2.3% (v4), -2.2% (v5); 4 MiB -4.0% (v5).
+Every Silesia file gains with 1 MiB: xml -16%, nci -13%, samba and reymont
+-9%, dickens -7%; x-ray -0.2%, mr and sao -1%.
+
+The speeds are of the copies alone at a load of 22-35, on a CPU with 80 MB
+of L3: good to rank, not to quote; a modest CPU will lose more, so the
+real decoder has to be measured there too (or with the cache held).
+
+### Real blocks (prototype, the same day)
+
+`tools/window_est.c` now also writes the blocks: each chunk's own table (17
+literal-only codes, the 3 extended matches, the 236 commonest pairs), tokens,
+offsets of 2 and 3 bytes one after the other, raw literals. A bounds-checked
+decoder (AVX2) gives every block back. One core, load 11-16, best of 9:
+
+| v4-like, 4 MiB blocks | silesia.tar | decode | mixed corpus | decode |
+|---|---|---|---|---|
+| 64 KiB | 34.59% | 2186 MB/s | 58.56% | 2262 MB/s |
+| 256 KiB, careful | 33.44% | 2103 | 57.84% | 2230 |
+| 1 MiB | 31.70% | 1774 | 57.13% | 2025 |
+| 1 MiB, careful | 32.26% | 2073 | 57.23% | 2196 |
+| 4 MiB, careful | 31.63% | 2200 | 56.15% | 2081 |
+
+- The far flag itself costs the decoder 3-5% (2296 without it against 2186
+  on silesia.tar; 2334 against 2262): so v4 and v5 keep their own decoder.
+- The tables hold the third kind of pair well: 0.04 points over the estimate.
+- Timings +-5%; not measured on a CPU with a small L3.
+
+Draft of v6 (v7 = v6 with v5's literal chunks), where it differs from v4/v5:
+- entry bit 12: *far offset*; only with bit 11 clear. The token takes 3
+  bytes of the offset stream, distance - 1 (1..2^24); an extended match
+  counts from 4. Near and far offsets share the stream, in token order.
+- offCount becomes the offset stream's size in bytes.
+- the previous offset may be a far one.
+- header: a u32 mark, `00 00 00 70` (v6) or `00 00 00 F0` (v7), then the
+  block as v4/v5 would start (a u32 with tokLen and so on). The mark is
+  a v4/v5 header the format already forbids: one chunk (bit 29), no tokens,
+  update flag (bit 28). syc 1.0.0, 1.0.1 and today's, x86-64 and i386,
+  on their assembler, C and Pascal paths, refuse it (108 tries of
+  `syc d --raw`; a valid v4 block as the control passes): exit 3, not
+  wrong data.
+- the table at the block's start is SYLZ_TOKENS4, as in v4: it has no far
+  entries, and the first chunk's update brings them, at most 769 bytes,
+  nothing in a block bigger than 64 KiB; smaller ones stay v4/v5 (no
+  distance in them is far).
+
+How to build it: a unit of its own (its encoder, its decoder), not a third
+kind inside sylz.pas. There the two kinds are in the tables' cells, the
+optimal parser, the chunk writer and their C and assembler twins, and v4/v5
+would pay the flag's 3-5%.
+
+### The unit: sylzwin.pas, and its hot loops in C (2026-12-24)
+
+Blocks of 4 MiB, one thread, load 14-20, CPU turbo off (2.6 GHz), each row
+run beside the others: to compare within the table only.
+
+| silesia.tar | size | compress | decompress |
+|---|---|---|---|
+| v4, level 10 | 34.96% | 5.7 MB/s | 3361 MB/s |
+| v6, 1 MiB | 32.24% (-7.8%) | 4.0 | 2127 |
+| v5, -ec 10 | 32.43% | 3.8 | 2566 |
+| v7, 1 MiB | 30.43% (-6.2%) | 1.9 | 1906 |
+| v7, 4 MiB | 29.92% (-7.7%) | 1.5 | 1841 |
+
+- Four bits over each sequence's size (seqBits, as v4's pSeq) make dickens
+  and nci smaller too, not only faster to decode.
+- The decoder's first C version, with loops on the match length and a jump
+  on the token's kind, was a quarter slower on mozilla and a fifth on nci
+  (64 KiB window): the exits are mispredicted. Now the copies are of fixed
+  sizes and the kind is a conditional move.
+- cdecl and a `const` record: FPC passes it by value. constref.
+- The decoder runs about 33 instructions a token at an IPC of 3, with few
+  cache misses: tokens, not the window, are its cost. Tried and dropped, all
+  within 4% either way over six Silesia files: one comparison for both the
+  short distance and the start of the output; 32-byte AVX2 copies (dickens
+  +4%, samba -3%).
+- To do: two parses share a tree in v7.
+
+Encoder memory: the tree is 8 bytes per position of the window: 8 MiB a
+thread for 1 MiB, 32 for 4 MiB (0.5 today). Hash chains: half.
+
+### In syc: --window (2026-12-24)
+
+`syccodec.pas` stands between the containers and the two codecs. Codec
+byte 3 (streams and archives) for what `--window` writes; syc up to 1.0.1
+says "codec 3 not supported". Blocks of 64 KiB and under, or that do not
+fit, stay v4/v5. Levels 9 (depth 16, matches to 128) and 10 (depth 64, to
+256). The plugins do not carry it.
+
+Peak memory of `syc c` on silesia.tar (whole process; default 4 MiB
+blocks, 16 MiB with -w 16), wall time with other jobs running, no turbo:
+
+| options | size | compress | time | syc t |
+|---|---|---|---|---|
+| -9 -t 4 | 34.97% | 62 MiB | 8.2 s | 9 MiB |
+| -w 1 -9 -t 4 | 32.39% | 109 MiB | 11.6 s | 9 MiB |
+| -w 1 -10 -t 4 | 32.24% | 110 MiB | 14.1 s | 9 MiB |
+| -w 4 -10 -t 4 | 31.61% | 207 MiB | 16.9 s | 9 MiB |
+| -w 16 -10 -t 2 | 30.42% | 368 MiB | 44.6 s | 25 MiB |
+| -w 1 -10 -ec -t 4 | 30.43% | 110 MiB | 28.0 s | 9 MiB |
+| -w 16 -10 -ec -t 2 | 28.95% | 368 MiB | 89.0 s | 25 MiB |
+
 ## The pipeline's memory (2026-12-23)
 
 TPipeline kept 2N slots, each with a raw buffer and a payload buffer of a

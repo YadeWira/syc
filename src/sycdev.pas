@@ -24,7 +24,7 @@ implementation
 uses
   {$ifdef windows}Windows,{$endif}
   {$ifdef unix}BaseUnix,{$endif}
-  SysUtils, Classes, Math, sylz, sylzhuf, blake2s, syccdc, syccrypto, sycblocks, sycui,
+  SysUtils, Classes, Math, sylz, syccodec, sylzhuf, blake2s, syccdc, syccrypto, sycblocks, sycui,
   sycbuild, sycvectors, sycstream, sycarc, sycenc;
 
 const
@@ -56,9 +56,11 @@ end;
 
 function FormatName(flags: Integer): string;
 begin
-  Result := Format('sylz format v%d', [SylzFlagsFormat(flags)]);
+  Result := Format('sylz format v%d', [CodecFlagsFormat(flags)]);
   if flags and SYLZ_ENTROPY <> 0 then
     Result := Result + ' (-ec)';
+  if CodecWindow(flags) > 0 then
+    Result := Result + Format(', window %d MiB', [1 shl (CodecWindow(flags) - 20)]);
 end;
 
 { One file: every level, each block compressed and decompressed until
@@ -71,8 +73,8 @@ var
   n, blockSize, blocks, b, at, cat, got, csize: SizeInt;
   li, level: Integer;
   t0, t1, best, total: UInt64;
-  ctx: TSylzCtx;
-  dctx: TSylzDCtx;
+  ctx: TCodecCtx;
+  dctx: TCodecDCtx;
   cSpeed, dSpeed: Double;
   line: string;
 begin
@@ -101,8 +103,8 @@ begin
       [FormatName(opts.flags), CodePathsInUse, HumanTime(minNs / 1e9)]));
   WriteLn(Paint(1, stHead, 'level    compressed    ratio      compress    decompress'));
 
-  SylzCtxInit(ctx);
-  SylzDCtxInit(dctx);
+  CodecCtxInit(ctx);
+  CodecDCtxInit(dctx);
   try
     for li := 0 to High(levels) do
     begin
@@ -117,7 +119,7 @@ begin
         t0 := NowNs;
         for b := 0 to blocks - 1 do
         begin
-          got := SylzCompressEx(ctx, @src[at], Min(blockSize, n - at), @cbuf[cat],
+          got := CodecCompress(ctx, @src[at], Min(blockSize, n - at), @cbuf[cat],
             Length(cbuf) - cat, level, opts.flags);
           if got < 0 then
             Fail(EXIT_FATAL, Format('%s: compression failed at level %d, block %d', [path, level, b]));
@@ -130,7 +132,7 @@ begin
         best := Min(best, t1 - t0);
         Inc(total, t1 - t0);
       until total >= minNs;
-      { an empty file: one empty block, as SylzCompressEx gives it }
+      { an empty file: one empty block, as CodecCompress gives it }
       if blocks = 0 then
         csize := 0;
       cSpeed := n * 1000.0 / Max(best, 1);
@@ -145,7 +147,7 @@ begin
         for b := 0 to blocks - 1 do
         begin
           got := Min(blockSize, n - at);
-          if SylzDecompressCtx(dctx, @cbuf[cat], csizes[b], @dbuf[at], got) <> got then
+          if CodecDecompress(dctx, @cbuf[cat], csizes[b], @dbuf[at], got) <> got then
             Fail(EXIT_FATAL, Format('%s: level %d, block %d does not decompress: a bug, please '
               + 'report it (syc report)', [path, level, b]));
           Inc(cat, csizes[b]);
@@ -164,8 +166,8 @@ begin
         [level, csize, csize * 100.0 / Max(n, 1), cSpeed, dSpeed]));
     end;
   finally
-    SylzCtxFree(ctx);
-    SylzDCtxFree(dctx);
+    CodecCtxFree(ctx);
+    CodecDCtxFree(dctx);
     ClearWhere;
   end;
 end;
@@ -180,9 +182,12 @@ begin
     levels := [opts.level];   { -N: only level N, as the help says }
   if Length(levels) = 0 then
   begin
-    SetLength(levels, SYLZ_MAXLEVEL - SYLZ_MINLEVEL + 1);
+    nDone := SYLZ_MINLEVEL;
+    if CodecWindow(opts.flags) > 0 then
+      nDone := WINDOW_MINLEVEL;
+    SetLength(levels, SYLZ_MAXLEVEL - nDone + 1);
     for i := 0 to High(levels) do
-      levels[i] := SYLZ_MINLEVEL + i;
+      levels[i] := nDone + i;
   end;
   Result := EXIT_OK;
   nDone := 0;
@@ -374,13 +379,13 @@ end;
 
 function CompressOne(src: PByte; n: SizeInt; dst: PByte; cap: SizeInt; level, flags: Integer): SizeInt;
 var
-  ctx: TSylzCtx;
+  ctx: TCodecCtx;
 begin
-  SylzCtxInit(ctx);
+  CodecCtxInit(ctx);
   try
-    Result := SylzCompressEx(ctx, src, n, dst, cap, level, flags);
+    Result := CodecCompress(ctx, src, n, dst, cap, level, flags);
   finally
-    SylzCtxFree(ctx);
+    CodecCtxFree(ctx);
   end;
 end;
 
@@ -390,7 +395,7 @@ procedure CodecCase(const what: string; const data: TBytes; n: SizeInt; flags: I
 var
   paths: TPathSets;
   ref, cbuf, dbuf: TBytes;
-  level, p, q: Integer;
+  level, minLevel, p, q: Integer;
   refSize, c: SizeInt;
   hadBmi2, ok, levelOk: Boolean;
   bad: string;
@@ -402,8 +407,11 @@ begin
   SetLength(dbuf, n + 65);
   ok := True;
   bad := '';
+  minLevel := SYLZ_MINLEVEL;
+  if CodecWindow(flags) > 0 then
+    minLevel := WINDOW_MINLEVEL;
   try
-    for level := SYLZ_MINLEVEL to SYLZ_MAXLEVEL do
+    for level := minLevel to SYLZ_MAXLEVEL do
     begin
       levelOk := True;
       refSize := -1;
@@ -437,7 +445,7 @@ begin
           SetCodePaths(paths[q].name);
           HufUseBmi2 := paths[q].bmi2;
           FillChar(dbuf[0], n + 64, $A5);
-          if (SylzDecompress(@ref[0], refSize, @dbuf[0], n) <> n)
+          if (CodecDecompressOnce(@ref[0], refSize, @dbuf[0], n) <> n)
              or ((n > 0) and (CompareByte(dbuf[0], data[0], n) <> 0))
              or (dbuf[n] <> $A5) or (dbuf[n + 63] <> $A5) then
           begin
@@ -456,7 +464,7 @@ begin
     HufUseBmi2 := hadBmi2;
   end;
   Check(ok, Format('%s, levels %d-%d: back to the same %d bytes, the same block from %d path(s)%s',
-    [what, SYLZ_MINLEVEL, SYLZ_MAXLEVEL, n, Length(paths), bad]));
+    [what, minLevel, SYLZ_MAXLEVEL, n, Length(paths), bad]));
 end;
 
 { Damaged blocks: cut short they are refused; with bits changed or made
@@ -502,7 +510,7 @@ begin
       else
         for r := 0 to c - 1 do
           work[r] := Byte(Rnd shr 8);
-      r := SylzDecompress(@work[0], cut, @dbuf[0], n);
+      r := CodecDecompressOnce(@work[0], cut, @dbuf[0], n);
       if (dbuf[n] <> $A5) or (dbuf[n + 63] <> $A5) then
       begin
         ok := False;
@@ -873,7 +881,7 @@ var
   text, binary, runs, noise, tiny: TBytes;
   keep: array[0..8] of Boolean;
   flags: Integer;
-  p, keepSimd: Integer;
+  p, k, keepSimd: Integer;
   paths: TPathSets;
   what: string;
 begin
@@ -910,6 +918,20 @@ begin
       CodecCase(what + ', nothing', tiny, 0, flags);
       DamageCase(what + ', text', text, 300000, 1, flags);
       DamageCase(what + ', binary records', binary, 160000, 6, flags);
+    end;
+
+    { the same with a window of 1 MiB: formats 6 and 7 }
+    for flags := SYLZ_V4 to SYLZ_V4 + SYLZ_ENTROPY do
+    begin
+      k := flags or (20 shl WINDOW_SHIFT);
+      what := FormatName(k);
+      Phase('s: ' + what);
+      CodecCase(what + ', text', text, 300000, k);
+      CodecCase(what + ', binary records', binary, 160000, k);
+      CodecCase(what + ', runs', runs, 200000, k);
+      CodecCase(what + ', noise', noise, 70000, k);
+      CodecCase(what + ', 13 bytes', tiny, 13, k);
+      DamageCase(what + ', text', text, 300000, 9, k);
     end;
 
     { the known answers, on each path }

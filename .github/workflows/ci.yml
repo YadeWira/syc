@@ -194,13 +194,13 @@ jobs:
           pattern: hash-*
       - name: Compare hashes
         run: |
-          for f in hash-*/*; do echo "$f: $(tr -d '\r' < "$f")"; done
-          n=$(cat hash-*/* | tr -d '\r' | sort -u | wc -l)
-          if [ "$n" -ne 1 ]; then
-            echo "compressed output differs between platforms" >&2
-            exit 1
-          fi
-          if [ "$(cat hash-*/* | tr -d '\r' | sort -u)" != "$(cat .github/hash.expected)" ]; then
+          # two lines: formats v2 to v5 (frozen), and v6 and v7
+          bad=
+          for f in hash-*/*; do
+            echo "$f: $(tr -d '\r' < "$f" | tr '\n' ' ')"
+            tr -d '\r' < "$f" | diff .github/hash.expected - || bad=1
+          done
+          if [ -n "$bad" ]; then
             echo "compressed output differs from .github/hash.expected" >&2
             exit 1
           fi

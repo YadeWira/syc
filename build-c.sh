@@ -1,5 +1,5 @@
 # Sourced by build.sh and plugin/build.sh: build_c OUTDIR [fpc options]
-# compiles src/sylzc.c to OUTDIR/sylzc.o for the target the fpc options
+# compiles src/sylzc.c and src/sylzcw.c to OUTDIR/*.o for the target the fpc options
 # name (unless -dSYLZ_PUREPASCAL), asking $FPC for its target OS and CPU:
 # gcc, gcc -m32 (Linux x86), the mingw and aarch64 cross compilers, or cc
 # (clang, macOS). CC overrides the compiler; CFLAGS_EXTRA adds flags (e.g.
@@ -43,5 +43,7 @@ build_c() {
     rm -f "$_bc_out/probe.o" ;;
   esac
   # shellcheck disable=SC2086
-  $_bc_cc $CFLAGS_SYLZ $_bc_extra $CFLAGS_EXTRA -c src/sylzc.c -o "$_bc_out/sylzc.o"
+  $_bc_cc $CFLAGS_SYLZ $_bc_extra $CFLAGS_EXTRA -c src/sylzc.c -o "$_bc_out/sylzc.o" || return
+  # shellcheck disable=SC2086
+  $_bc_cc $CFLAGS_SYLZ $_bc_extra $CFLAGS_EXTRA -c src/sylzcw.c -o "$_bc_out/sylzcw.o"
 }
