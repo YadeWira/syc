@@ -1578,7 +1578,10 @@ begin
     Dec(log);
   if (ctx.son = nil) or (ctx.sonLog < log) then
   begin
+    { cleared first: GetMem may raise, and the context is used again }
     FreeMem(ctx.son);
+    ctx.son := nil;
+    ctx.sonLog := 0;
     ctx.son := GetMem(SizeInt(8) shl log);
     ctx.sonLog := log;
   end;
@@ -1592,6 +1595,8 @@ begin
   if ctx.bufSize < size then
   begin
     FreeMem(ctx.buf);
+    ctx.buf := nil;
+    ctx.bufSize := 0;
     ctx.buf := GetMem(size);
     ctx.bufSize := size;
   end;

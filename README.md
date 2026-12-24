@@ -153,6 +153,28 @@ Windows 7 32-bit (a VM, mozilla, format v2, v0.2.11): compress -1 282 MB/s, -4 6
 [Benchmarks](https://github.com/YadeWira/syc/wiki/Benchmarks#32-bit-windows-v0211).
 
 
+### A bigger window (`--window`, for 1.1.0, not released yet)
+
+`-w 1` (or 2, 4, 8, 16) makes `syc c` and `syc a` look for repeats up to
+that many MiB back instead of 64 KiB. It is optional: without it syc writes
+the same bytes as before. silesia.tar, 4 MiB blocks (16 MiB with `-w 16`):
+
+| options | size | without `-w` |
+|---|---|---|
+| `-9 -w 1` | 32.39% | 34.97% |
+| `-10 -w 1` | 32.24% | 34.96% |
+| `-10 -w 4` | 31.61% | 34.96% |
+| `-10 -ec -w 1` | 30.43% | 32.43% |
+| `-10 -ec -w 16` | 28.95% | 32.43% |
+
+What it costs: it is slower both ways (in a first measurement `-10 -w 1`
+decompressed at about two thirds of `-10`'s speed; tables to come), and
+compressing takes more memory (4 threads: about 110 MiB with `-w 1`, 210
+with `-w 4`, against 62). Decompressing takes no more than the blocks do.
+Levels 9 and 10 only. The blocks are sylz formats v6 and, with `-ec`, v7,
+not frozen until 1.1.0 is released; **syc 1.0.1 and earlier refuse these
+files**. [The format](https://github.com/YadeWira/syc/wiki/sylz-format).
+
 ### Formats v4 and v5 (frozen at v0.8.0)
 
 syc writes format v4 by default since v0.9.0, and v5 with `-ec`

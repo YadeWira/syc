@@ -111,6 +111,11 @@ def make_trees(base):
                 os.utime(os.path.join(root, n), (1767341045, 1767341045))
     write(base + '/stream.bin', text + rnd + text[:20000])
     write(base + '/streambig.bin', blob + text * 10)
+    # for --window: 70000 bytes that Huffman codes shrink (v7) between the
+    # text and what repeats it, farther than 64 KiB
+    skew = bytes(r.getrandbits(8) & r.getrandbits(8) for _ in range(70000))
+    far = b''.join(skew[i:i + 40] + text[i // 2:i // 2 + 30] for i in range(0, 20000, 40))
+    write(base + '/streamwin.bin', skew + text + far)
 
 
 def rmtree(d):
@@ -187,7 +192,7 @@ def make_seeds(syc, work):
             exp.append(state(os.path.join(tmp, v)))
         seeds.append((name + '.syc', 'arc', PW if '-p' + PW in opts else None, exp))
     streams = [('s', [], 'stream.bin'), ('sec', ['-ec', '-10'], 'stream.bin'),
-               ('sw1', ['-w', '1'], 'stream.bin'), ('sw1ec', ['-w', '1', '-ec'], 'stream.bin'),
+               ('sw1', ['-w', '1'], 'streamwin.bin'), ('sw1ec', ['-w', '1', '-ec'], 'streamwin.bin'),
                ('sf2', ['-F', '2'], 'stream.bin'), ('sf2ec', ['-F', '2', '-ec'], 'stream.bin'),
                ('sbig', ['-b', '1', '-2'], 'streambig.bin'), ('senc', pwo, 'stream.bin'),
                ('sencbig', pwo + ['-b', '1'], 'streambig.bin')]
