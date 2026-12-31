@@ -203,12 +203,15 @@ def make_seeds(syc, work):
             seeds.append((name + '.sylz', 'stream', PW if opts[:1] == pwo[:1] else None,
                           hashlib.sha256(f.read()).hexdigest()))
     cdir = os.path.join(HERE, 'compat')
-    with open(os.path.join(cdir, 'MANIFEST.json')) as f:
-        m = json.load(f)
+    manifests = {}
+    for k in ('', '-far', '-whole'):     # as check.py: by the file's name
+        with open(os.path.join(cdir, 'MANIFEST%s.json' % k)) as f:
+            manifests[k] = json.load(f)
     for n in sorted(os.listdir(cdir)):
         if n.endswith('.syc') or n.endswith('.sylz'):
             shutil.copy(os.path.join(cdir, n), os.path.join(sd + '.tmp', 'compat-' + n))
-            pw = m['password'] if '-enc' in n else None
+            m = manifests['-far' if '-far' in n else '-whole' if '-whole' in n else '']
+            pw = manifests['']['password'] if '-enc' in n else None
             if n.endswith('.syc'):
                 exp = [{('tree/' + k[5:] if k.startswith('tree/') else k): v
                         for k, v in ver.items()} for ver in m['versions']]
@@ -631,6 +634,7 @@ def same_state(got, ref):
 
 def ref_verdict(kind, b, pw):
     """(sound, state of the last version or the stream's sha256)"""
+    pw = pw.encode() if isinstance(pw, str) else pw     # as the reader takes it
     try:
         if kind == 'stream':
             return True, hashlib.sha256(syc_ref.read_stream(b, pw)).hexdigest()
