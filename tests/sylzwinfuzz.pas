@@ -230,6 +230,15 @@ begin
   p.seqBits := RandBelow(8);
   p.maxLen := 16 + RandBelow(600);
   p.sufficient := 16 + RandBelow(p.maxLen - 15);
+  { the fast levels' parser, with more than syc asks of it }
+  p.fast := RandBelow(2) = 0;
+  p.farWays := 1 + RandBelow(9);
+  p.farStep := 1 + RandBelow(3);
+  p.lazy := RandBelow(5);
+  p.accel := 3 + RandBelow(7);
+  p.rate := 30 + RandBelow(30);
+  if p.fast then
+    p.farBits := 20 + RandBelow(40);
 
   { room for any block, or not }
   cap := SylzBound(n) + 1024;

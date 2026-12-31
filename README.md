@@ -189,7 +189,8 @@ This CPU has 40 MB of cache for each processor: one with little cache may
 lose more speed than this with the bigger windows; not measured yet.
 Compressing also takes more memory (4 threads: about 110 MiB with `-w 1`,
 210 with `-w 4`, against 62); decompressing takes no more than the blocks.
-Levels 9 and 10 only. The blocks are sylz formats v6 and, with `-ec`, v7,
+From 1.2.0 (not released yet) levels 4 to 8 take `--window` too; 1.1.0 has
+it for levels 9 and 10 only, but reads what they write. The blocks are sylz formats v6 and, with `-ec`, v7,
 frozen at v1.1.0; **syc 1.0.1 and earlier refuse these files**. [The format](https://github.com/YadeWira/syc/wiki/sylz-format).
 
 ### Formats v4 and v5 (frozen at v0.8.0)

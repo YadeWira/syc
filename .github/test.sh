@@ -156,7 +156,7 @@ cat "$W/hashes"
 # a second line for formats v6 and v7 (--window), by itself: the first one
 # stays the frozen formats' check
 for w in 1 4; do
-  for L in 9 10; do
+  for L in 4 5 6 7 8 9 10; do
     for ec in '' -ec; do
       for raw in '' --raw; do
         # shellcheck disable=SC2086

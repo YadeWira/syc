@@ -194,6 +194,38 @@ blocks, 16 MiB with -w 16), wall time with other jobs running, no turbo:
 | -w 1 -10 -ec -t 4 | 30.43% | 110 MiB | 28.0 s | 9 MiB |
 | -w 16 -10 -ec -t 2 | 28.95% | 368 MiB | 89.0 s | 25 MiB |
 
+### Levels 4 to 8 with a window (2026-12-31)
+
+`FastParse` in sylzwin.pas (`sylzcw_fast` in C): the format does not change,
+1.1.0 reads the blocks. Hash chains for the last 64 KiB; for the whole window
+a table of the last 1 to 8 positions by an 8-byte hash, whose size does not
+follow the window's (2^17 buckets at 1 MiB, 2^19 at 16 MiB), so the memory
+stays at 18-25 MiB with 4 MiB blocks. Each match is scored by `rate * length
+- cost` (a far one costs about 38 bits, a near one 24, the previous distance
+8), and waits for a better one 1 or 2 bytes ahead.
+
+silesia.tar, `syc c -t 1`, 4 MiB blocks (16 with `-w 16`), CPU seconds at a
+load of 17-20 (turbo off): to compare among themselves only.
+
+| level | no window | s | `-w 1` | s | `-ec` | s | `-ec -w 1` | s |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 37.53% | 2.9 | 35.83% | 5.2 | | | 34.11% | 5.1 |
+| 5 | | | 35.16% | 6.2 | | | 33.53% | 6.5 |
+| 6 | 36.05% | 4.9 | 34.31% | 8.6 | 33.44% | 10.3 | 32.42% | 8.5 |
+| 7 | | | 33.72% | 11.3 | | | 31.89% | 10.9 |
+| 8 | 35.41% | 9.9 | 33.35% | 16.9 | 32.85% | 36.8 | 31.49% | 16.7 |
+| 9 | | | | | | | 30.56% | 85.6 |
+
+`-ec -w 4`: 33.68% (level 4), 32.04% (6), 31.09% (8). `-ec -w 16`: 32.98%,
+31.39%, 30.33%.
+
+- A far table of 2^20 buckets or more gains 0.1 to 0.2 points and costs 10 to
+  30% of time: it leaves the cache.
+- Hashing 8 bytes beats 6 and 7 in size and time.
+- With `lazy` 3 or more the prototype broke: after a match of 2 or 3 bytes
+  the tables hold positions ahead of the one looked for. The final code skips
+  them, and sylzwinfuzz tries `lazy` up to 4.
+
 ## The pipeline's memory (2026-12-23)
 
 TPipeline kept 2N slots, each with a raw buffer and a payload buffer of a
