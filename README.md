@@ -23,7 +23,7 @@ for modest hardware.
 CI builds and tests Linux and Windows on every push and checks they all compress to
 the same bytes, also with the Pascal-only build (`-dSYLZ_PUREPASCAL`).
 
-**Status: v1.1.0.** Through 1.x the commands, their options, the exit
+**Status: v1.1.1.** Through 1.x the commands, their options, the exit
 status, what scripts read from `syc l` and every file format stay as they
 are ([Usage: what stays the same](https://github.com/YadeWira/syc/wiki/Usage#what-stays-the-same-for-scripts)).
 syc v0.1.x was a Rust archiver; its sources are archived in

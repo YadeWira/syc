@@ -55,6 +55,8 @@ echo '== syc s: the self-test of the binary itself; syc r: the report'
 "$PY" .github/sample.py "$W/sample"
 echo '== clitest'
 SYC=$SYC PYTHON=$PY sh tests/clitest.sh "$W/sample" "$W/clitest"
+echo '== wholetest: inputs that end where a block does'
+"$PY" tests/wholetest.py "$SYC" "$W/whole"
 if [ -z "$WINDOWS" ]; then
   echo '== sylzfuzz'
   out/sylzfuzz 300 "$W/sample" src/*.pas

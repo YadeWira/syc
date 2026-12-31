@@ -4,7 +4,8 @@
 every stream decodes to the data, every archive gives, version by
 version, the files (contents and mtimes) and directories of MANIFEST.json,
 and syc t passes on each. The *-far* files (make-far.sh) go by
-MANIFEST-far.json. The reference reader (tools/syc_ref.py) reads
+MANIFEST-far.json, the *-whole* ones (make-whole.sh) by
+MANIFEST-whole.json. The reference reader (tools/syc_ref.py) reads
 them too when REF=1 (it needs PyNaCl).
 
     check.py SYC WORKDIR
@@ -35,6 +36,7 @@ def main():
     syc, work = sys.argv[1], sys.argv[2]
     m = json.load(open(os.path.join(here, 'MANIFEST.json')))
     far = json.load(open(os.path.join(here, 'MANIFEST-far.json')))
+    whole = json.load(open(os.path.join(here, 'MANIFEST-whole.json')))
     pw = ['-p' + m['password']]
     ref = os.environ.get('REF') == '1'
     os.makedirs(work, exist_ok=True)
@@ -46,7 +48,7 @@ def main():
     for name in sorted(os.listdir(here)):
         path = os.path.join(here, name)
         enc = pw if '-enc' in name else []
-        want_of = far if '-far' in name else m
+        want_of = far if '-far' in name else whole if '-whole' in name else m
         if name.endswith('.sylz'):
             n += 1
             r = run('d', '-q', *enc, '-O', path)

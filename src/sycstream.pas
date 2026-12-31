@@ -114,7 +114,7 @@ var
   pipe: TPipeline;
   hdr, rec, pw, aad: TBytes;
   blockSize: SizeInt;
-  blocks, b, slot: Int64;
+  blocks, done, slot: Int64;
   eof, enc: Boolean;
   sealer: TStreamSealer;
   seal: array[0..SEAL_SIZE - 1] of Byte;
@@ -188,15 +188,21 @@ begin
     Phase('c: read, compress, write ' + name);
     total := 0;
     blocks := 0;
+    done := 0;
     eof := False;
     { block b goes to slot b mod Slots; before a slot takes a new block,
-      its previous one (b - Slots) is written: blocks leave in order }
+      its previous one (b - Slots) is written: blocks leave in order. done:
+      how many were (an input of whole blocks ends on a read of nothing,
+      with that slot's block written already) }
     while not eof do
     begin
       slot := blocks mod pipe.Slots;
       SetWhere(name, blocks, blocks * Int64(blockSize));
       if blocks >= pipe.Slots then
+      begin
         WriteSlot(slot);
+        Inc(done);
+      end;
       pipe.TakeRaw(slot);
       pipe.jobs[slot].n := ReadFull(fin, pipe.jobs[slot].raw, blockSize);
       prog.Add(pipe.jobs[slot].n);
@@ -209,11 +215,10 @@ begin
       Inc(blocks);
     end;
     { the blocks still in flight }
-    b := Max(blocks - pipe.Slots, 0);
-    while b < blocks do
+    while done < blocks do
     begin
-      WriteSlot(b mod pipe.Slots);
-      Inc(b);
+      WriteSlot(done mod pipe.Slots);
+      Inc(done);
     end;
     WriteU32(fout, 0);
     Inc(written, 4);
@@ -248,11 +253,63 @@ var
   hdr: array[0..6] of Byte;
   prefix, rec, pw, aad: TBytes;
   seal: array[0..SEAL_SIZE - 1] of Byte;
-  extra: Byte;
   at: Int64;
   blocks, b, slot: Int64;
-  enc: Boolean;
+  enc, skipped: Boolean;
   sealer: TStreamSealer;
+
+  { After a rawLen of 0: whether the stream ends there, as it must, checked.
+    False: it was the empty record that syc up to 1.1.0 could leave in a
+    stream whose input was whole blocks (a slot written twice: rawLen 0, and
+    the rest of the slot's last record), read past, and what follows is the
+    last blocks and the end. Once in a stream at most. }
+  function AtEnd: Boolean;
+  var
+    left, c: SizeInt;
+    w: array[0..1] of UInt32;
+    buf: array[0..4095] of Byte;
+  begin
+    Result := True;
+    if not enc then
+    begin
+      c := ReadFull(fin, @w[0], 8);
+      if c = 0 then
+        Exit;
+      { packed: stored, 0 bytes; then a CRC-32 }
+      if skipped or (c < 8) or (LEtoN(w[0]) <> STORED_FLAG) then
+        Fail(EXIT_CORRUPT, name + ': bytes after the end');
+    end
+    else
+    begin
+      { the end is authenticated with the number of blocks }
+      if ReadFull(fin, @seal[0], SEAL_SIZE) <> SEAL_SIZE then
+        Fail(EXIT_CORRUPT, name + ': truncated');
+      aad := nil;
+      PutBytes(aad, 'SYZE');
+      PutU64(aad, UInt64(blocks));
+      if OpenData(sealer.keys.aead, aad, nil, 0, @seal[0]) then
+      begin
+        if ReadFull(fin, @buf[0], 1) <> 0 then
+          Fail(EXIT_CORRUPT, name + ': bytes after the end');
+        Exit;
+      end;
+      { else packed, a zero, and a sealed payload: 8 bytes more than a seal }
+      Move(seal[0], w[0], 8);
+      left := LEtoN(w[0]) and PAYLOAD_MASK;
+      if skipped or (w[1] <> 0) or (left > MAX_BLOCK) then
+        Fail(EXIT_CORRUPT, name + ': the end does not authenticate (cut, or blocks added)');
+      Inc(left, 8);
+      while left > 0 do
+      begin
+        c := Min(left, SizeOf(buf));
+        if ReadFull(fin, @buf[0], c) <> c then
+          Fail(EXIT_CORRUPT, name + ': the end does not authenticate (cut, or blocks added)');
+        Dec(left, c);
+      end;
+    end;
+    skipped := True;
+    Result := False;
+  end;
 
   procedure WriteSlot(slot: Integer);
   var
@@ -323,13 +380,19 @@ begin
     Phase('d: read, decompress ' + name);
     at := 0;
     blocks := 0;
+    skipped := False;
     try
       while True do
       begin
         SetWhere(name, blocks, at);
         rawLen := ReadU32(fin);
+        { nothing follows the end (two streams joined with cat would
+          otherwise decode as the first one alone) }
         if rawLen = 0 then
-          Break;
+          if AtEnd then
+            Break
+          else
+            Continue;
         packedField := ReadU32(fin);
         sum := ReadU32(fin);
         payLen := packedField and PAYLOAD_MASK;
@@ -358,21 +421,6 @@ begin
         pipe.Start(slot);
         Inc(blocks);
       end;
-      if enc then
-      begin
-        { the end: authenticated with the number of blocks, then nothing }
-        if ReadFull(fin, @seal[0], SEAL_SIZE) <> SEAL_SIZE then
-          Fail(EXIT_CORRUPT, name + ': truncated');
-        aad := nil;
-        PutBytes(aad, 'SYZE');
-        PutU64(aad, UInt64(blocks));
-        if not OpenData(sealer.keys.aead, aad, nil, 0, @seal[0]) then
-          Fail(EXIT_CORRUPT, name + ': the end does not authenticate (cut, or blocks added)');
-      end;
-      { nothing follows the end (two streams joined with cat would
-        otherwise decode as the first one alone) }
-      if ReadFull(fin, @extra, 1) <> 0 then
-        Fail(EXIT_CORRUPT, name + ': bytes after the end');
     except
       on EReadError do
         Fail(EXIT_CORRUPT, name + ': truncated');
@@ -727,7 +775,7 @@ var
   blocks, nStored, raw, at, pos, extra: Int64;
   nFmt: array['2'..'7'] of Int64;   { blocks of each sylz format }
   c: Char;
-  enc, pretty: Boolean;
+  enc, pretty, skipped: Boolean;
   what, kind, codecWhat: string;
   i, recHead: Integer;
 
@@ -804,6 +852,7 @@ begin
     for c := '2' to '7' do
       nFmt[c] := 0;
     raw := 0;
+    skipped := False;
     while True do
     begin
       pos := fs.Position;
@@ -811,7 +860,21 @@ begin
       Need(@rawLen, 4);
       rawLen := LEtoN(rawLen);
       if rawLen = 0 then
-        Break;
+      begin
+        { the end, or the empty record of Decompress's AtEnd }
+        if skipped or (fs.Size - fs.Position < 12 + extra) then
+          Break;
+        Need(@packedField, 4);
+        Need(@sum, 4);
+        packedField := LEtoN(packedField);
+        payLen := packedField and PAYLOAD_MASK;
+        if (enc and ((sum <> 0) or (fs.Position + extra + payLen > fs.Size)))
+           or (not enc and (packedField <> STORED_FLAG)) then
+          Break;
+        fs.Position := fs.Position + extra + payLen;
+        skipped := True;
+        Continue;
+      end;
       Need(@packedField, 4);
       Need(@sum, 4);
       packedField := LEtoN(packedField);
