@@ -90,7 +90,7 @@ function SylzWinDecompress(var dctx: TSylzWinDCtx; src: PByte; n: SizeInt;
 implementation
 
 uses
-  sylz, sylzhuf;
+  SysUtils, sylz, sylzhuf;
 
 { C versions of the hot loops (sylzcw.c, built by build.sh), taken where
   SylzUseAsm says so; the Pascal ones are the reference }
@@ -601,6 +601,58 @@ procedure SylzWinDCtxFree(var dctx: TSylzWinDCtx);
 begin
   FreeMem(dctx.lits);
   dctx.lits := nil;
+end;
+
+type
+  TFastSt = record
+    src: PByte;
+    n, window: SizeInt;
+    nhead: PUInt32;
+    nchain: PUInt16;
+    fhead: PUInt32;
+    flog, fways, nearAtt, lazy, accel, minFar, enough, farCost, rate, fstep, seqBits: SizeInt;
+    pos, anchor, rep, nextNear, nextFar: SizeInt;
+    seq, seqEnd: Pointer;
+    lit: PByte;
+  end;
+function sylzcw_fast(var s: TFastSt): Int32; cdecl; external name 'sylzcw_fast';
+var
+  { mode (0 off, 1 lazy, 2 opt), then the fields flog .. fstep }
+  PV: array[0..11] of SizeInt;
+threadvar
+  FS: TFastSt;
+
+procedure ReadProto;
+var
+  s: string;
+  i: Integer;
+begin
+  s := GetEnvironmentVariable('SYLZP');
+  FillChar(PV, SizeOf(PV), 0);
+  i := 0;
+  while s <> '' do
+  begin
+    PV[i] := StrToInt(Copy(s, 1, Pos(',', s + ',') - 1));
+    Delete(s, 1, Pos(',', s + ','));
+    Inc(i);
+  end;
+end;
+
+procedure FastStart(src: PByte; n, window: SizeInt);
+begin
+  if FS.nhead = nil then
+  begin
+    FS.nhead := GetMem(4 shl 16);
+    FS.nchain := GetMem(2 shl 16);
+    FS.fhead := GetMem((4 * (PV[2] + 1)) shl PV[1] + 64);
+  end;
+  FillChar(FS.nhead^, 4 shl 16, 0);
+  FillChar(FS.fhead^, (4 * (PV[2] + 1)) shl PV[1], 0);
+  FS.src := src; FS.n := n; FS.window := window;
+  FS.flog := PV[1]; FS.fways := PV[2]; FS.nearAtt := PV[3]; FS.lazy := PV[4];
+  FS.accel := PV[5]; FS.minFar := PV[6]; FS.enough := PV[7]; FS.farCost := PV[8];
+  FS.rate := PV[9]; FS.fstep := PV[10];
+  FS.pos := 0; FS.anchor := 0; FS.rep := 1; FS.nextNear := 0; FS.nextFar := 0;
 end;
 
 { ── encoder: the block's writer ──────────────────────────────────────────── }
@@ -1269,6 +1321,8 @@ end;
 procedure sylzcw_insert(constref f: TFinder; pos: SizeInt); cdecl; external name 'sylzcw_insert';
 function sylzcw_cands(constref f: TFinder; start, size, sufficient: SizeInt; cands: PCand;
   first, counts, last: PInt32): SizeInt; cdecl; external name 'sylzcw_cands';
+function sylzcw_fcands(var s: TFastSt; start, size, sufficient: SizeInt; cands: PCand;
+  first, counts, last: PInt32): SizeInt; cdecl; external name 'sylzcw_fcands';
 procedure sylzcw_parse(nodes: PNode; w: SizeInt; src: PByte; before: SizeInt;
   cands: PCand; first, counts, lit, prices: PInt32); cdecl; external name 'sylzcw_parse';
 {$endif}
@@ -1397,7 +1451,10 @@ begin
 {$ifdef SYLZ_C}
     if useC then
     begin
-      size := sylzcw_cands(f, start, size, p.sufficient, @k.cands[0], @k.first[0], @k.count[0], @last);
+      if PV[0] = 2 then
+        size := sylzcw_fcands(FS, start, size, p.sufficient, @k.cands[0], @k.first[0], @k.count[0], @last)
+      else
+        size := sylzcw_cands(f, start, size, p.sufficient, @k.cands[0], @k.first[0], @k.count[0], @last);
       inserted := start + size;
       if last >= 0 then
       begin
@@ -1472,7 +1529,9 @@ begin
         if next >= limit then
           Break;
 {$ifdef SYLZ_C}
-        if useC then
+        if PV[0] = 2 then
+          Break
+        else if useC then
           sylzcw_insert(f, next)
         else
 {$endif}
@@ -1629,7 +1688,7 @@ begin
   prices := GetMem(regions * SizeOf(TPrices));
   for i := 0 to 256 * regions - 1 do
     PInt32(prices)[i] := 8;
-  if p.entropy then
+  if p.entropy and (PV[0] <> 1) then
   begin
     { a first parse, priced by the bytes of each region, counts the literals
       whose code lengths price the second }
@@ -1639,17 +1698,45 @@ begin
       Inc(hist[i shr REGION_SHIFT][src[i]]);
     LiteralPrices(hist, regions, prices);
     FillChar(hist^, regions * SizeOf(THist), 0);
+    if PV[0] = 2 then
+      FastStart(src, n, f.window);
     tail := ParseBlock(PWork(ctx.work)^, f, p, prices, hist, w);
     for i := tail to n - 1 do
       Inc(hist[i shr REGION_SHIFT][src[i]]);
     LiteralPrices(hist, regions, prices);
     FreeMem(hist);
   end;
+  if PV[0] = 1 then
+  begin
+    FastStart(src, n, f.window);
+    FS.lit := w.lit;
+    FS.seq := w.seqs;
+    FS.seqEnd := w.seqs + CHUNK_SEQS;
+    while sylzcw_fast(FS) = 1 do
+    begin
+      w.seq := FS.seq;
+      w.lit := FS.lit;
+      FlushChunk(w);
+      if w.failed then
+        Exit(-1);
+      FS.seq := w.seqs;
+    end;
+    w.seq := FS.seq;
+    w.lit := FS.lit;
+    tail := FS.anchor;
+  end
+  else
+  begin
+    if PV[0] = 2 then
+      FastStart(src, n, f.window);
   tail := ParseBlock(PWork(ctx.work)^, f, p, prices, nil, w);
+  end;
   FreeMem(prices);
   if w.failed then
     Exit(-1);
   Result := FinishBlock(w, src + tail, n - tail, p.entropy);
 end;
 
+initialization
+  ReadProto;
 end.

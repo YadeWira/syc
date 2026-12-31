@@ -403,3 +403,184 @@ void sylzcw_parse(node *nodes, intptr_t w, const uint8_t *src, intptr_t before,
         }
     }
 }
+
+/* ── PROTOTYPE: fast levels with a window ─────────────────────────────── */
+
+#define NLOG 16
+typedef struct { int32_t ll, ml, dist; } seq_t;
+typedef struct {
+    const uint8_t *src;
+    intptr_t n, window;
+    uint32_t *nhead;      /* 2^NLOG, positions + 1 */
+    uint16_t *nchain;     /* 65536 distances, 0: end */
+    uint32_t *fhead;      /* 2^flog buckets of fways positions + 1, newest first */
+    intptr_t flog, fways, nearAtt, lazy, accel, minFar, enough, farCost, rate, fstep, seqBits;
+    intptr_t pos, anchor, rep, nextNear, nextFar;
+    seq_t *seq, *seqEnd;
+    uint8_t *lit;
+} fastst;
+
+INLINE uint32_t hashn(const uint8_t *p) { return (read32(p) * 2654435761u) >> (32 - NLOG); }
+INLINE uint32_t hashf(const uint8_t *p, intptr_t log, intptr_t minFar)
+{
+    uint64_t v = read64(p);
+    if (minFar < 8) v <<= 8 * (8 - minFar);
+    return (uint32_t)((v * 0x9E3779B185EBCA87ull) >> (64 - log));
+}
+INLINE void put_near(fastst *s, intptr_t i)
+{
+    uint32_t h = hashn(s->src + i);
+    intptr_t d = i + 1 - (intptr_t)s->nhead[h];
+    if (d > 65535 || s->nhead[h] == 0) d = 0;
+    s->nchain[i & 0xFFFF] = (uint16_t)d;
+    s->nhead[h] = (uint32_t)(i + 1);
+}
+INLINE void put_far(fastst *s, intptr_t i)
+{
+    uint32_t *b = s->fhead + (uintptr_t)hashf(s->src + i, s->flog, s->minFar) * s->fways;
+    for (intptr_t k = s->fways - 1; k > 0; k--) b[k] = b[k - 1];
+    b[0] = (uint32_t)(i + 1);
+}
+INLINE void fill(fastst *s, intptr_t pos)
+{
+    for (intptr_t i = s->nextNear; i < pos; i++) put_near(s, i);
+    if (s->nextNear < pos) s->nextNear = pos;
+    if (s->fways) {
+        intptr_t i = s->nextFar;
+        for (; i < pos; i += s->fstep) put_far(s, i);
+        s->nextFar = i;
+    }
+}
+
+/* the best match at pos by rate * len - cost; len 0: none */
+typedef struct { intptr_t len, dist, score; } best_t;
+INLINE best_t find(fastst *s, intptr_t pos)
+{
+    const uint8_t *src = s->src, *cur = src + pos;
+    intptr_t limit = s->n - pos, rate = s->rate;
+    best_t b = {0, 0, -1000000};
+    if (s->rep <= pos && read16(cur) == read16(cur - s->rep)) {
+        intptr_t l = extend(cur, cur - s->rep, 2, limit);
+        b.len = l; b.dist = s->rep; b.score = rate * l - 8 * 8;
+        if (l >= s->enough) return b;
+    }
+    fill(s, pos);
+    uint32_t first = read32(cur);
+    intptr_t blen = 3;
+    uint32_t hd = s->nhead[(first * 2654435761u) >> (32 - NLOG)];
+    intptr_t at = (intptr_t)hd - 1;
+    for (intptr_t t = s->nearAtt; t > 0 && at >= 0 && pos - at <= 65535; t--) {
+        const uint8_t *m = src + at;
+        if (read32(m + blen - 3) == read32(cur + blen - 3) && read32(m) == first) {
+            intptr_t l = extend(cur, m, 4, limit);
+            if (l > blen) {
+                blen = l;
+                intptr_t sc = rate * l - 24 * 8;
+                if (sc > b.score) { b.len = l; b.dist = pos - at; b.score = sc; }
+                if (l >= s->enough || l + 1 >= limit) break;
+            }
+        }
+        intptr_t d = s->nchain[at & 0xFFFF];
+        if (d == 0) break;
+        at -= d;
+    }
+    if (s->fways) {
+        uint32_t *bk = s->fhead + (uintptr_t)hashf(cur, s->flog, s->minFar) * s->fways;
+        for (intptr_t k = 0; k < s->fways; k++) {
+            at = (intptr_t)bk[k] - 1;
+            if (at < 0) break;
+            intptr_t d = pos - at;
+            if (d >= s->window) break;
+            if (d <= 0) continue;
+            const uint8_t *m = src + at;
+            if (read32(m) != first) continue;
+            intptr_t l = extend(cur, m, 4, limit);
+            if (d > NEAR_MAX && l < s->minFar) continue;
+            intptr_t sc = rate * l - (d > NEAR_MAX ? s->farCost : 24) * 8;
+            if (sc > b.score) { b.len = l; b.dist = d; b.score = sc; }
+        }
+    }
+    return b;
+}
+
+/* 1: more to do (seqs full), 0: done */
+int sylzcw_fast(fastst *s)
+{
+    const uint8_t *src = s->src;
+    intptr_t pos = s->pos, end = s->n - 12, rate = s->rate;
+    while (pos < end) {
+        if (s->seq == s->seqEnd) { s->pos = pos; return 1; }
+        best_t b = find(s, pos);
+        if (b.len == 0) { pos += 1 + ((pos - s->anchor) >> s->accel); continue; }
+        /* one literal more: 8 bits against the average */
+        intptr_t step = rate - 64, base = 0, at = pos;
+        for (intptr_t d = 1; d <= s->lazy && b.len < s->enough && at + d < end; d++) {
+            best_t c = find(s, at + d);
+            if (c.len && c.score + step * d > b.score) {
+                b = c; at += d; d = 0;
+            }
+        }
+        (void)base;
+        pos = at;
+        if (b.dist == s->rep ? b.len < 2 : b.len < 4) { pos++; continue; }
+        intptr_t m = pos - b.dist;
+        while (pos > s->anchor && m > 0 && src[pos - 1] == src[m - 1]) { pos--; m--; b.len++; }
+        intptr_t ll = pos - s->anchor;
+        s->seq->ll = (int32_t)ll; s->seq->ml = (int32_t)b.len; s->seq->dist = (int32_t)b.dist;
+        s->seq++;
+        const uint8_t *a = src + s->anchor;
+        for (intptr_t i = 0; i < ll; i += 16) copy16(s->lit + i, a + i);
+        s->lit += ll;
+        pos += b.len;
+        s->anchor = pos;
+        s->rep = b.dist;
+    }
+    s->pos = pos;
+    return 0;
+}
+
+/* sylzcw_cands with those candidates */
+intptr_t sylzcw_fcands(fastst *s, intptr_t start, intptr_t size, intptr_t sufficient,
+                       cand *cands, int32_t *first, int32_t *counts, int32_t *last)
+{
+    const uint8_t *src = s->src;
+    intptr_t total = 0, i;
+    *last = -1;
+    for (i = 0; i < size; i++) {
+        intptr_t pos = start + i, limit = s->n - pos, c = 0, blen = 3;
+        const uint8_t *cur = src + pos;
+        cand *o = cands + total;
+        fill(s, pos);
+        uint32_t f4 = read32(cur);
+        intptr_t at = (intptr_t)s->nhead[(f4 * 2654435761u) >> (32 - NLOG)] - 1;
+        for (intptr_t t = s->nearAtt; t > 0 && at >= 0 && pos - at <= 65535; t--) {
+            const uint8_t *m = src + at;
+            if (read32(m + blen - 3) == read32(cur + blen - 3) && read32(m) == f4) {
+                intptr_t l = extend(cur, m, 4, limit < 4096 ? limit : 4096);
+                if (l > blen) {
+                    blen = l; o[c].len = (int32_t)l; o[c].dist = (int32_t)(pos - at); c++;
+                    if (l >= sufficient || l + 1 >= limit || c == 32) break;
+                }
+            }
+            intptr_t d = s->nchain[at & 0xFFFF];
+            if (d == 0) break;
+            at -= d;
+        }
+        if (s->fways && blen < sufficient) {
+            uint32_t *bk = s->fhead + (uintptr_t)hashf(cur, s->flog, s->minFar) * s->fways;
+            for (intptr_t k = 0; k < s->fways; k++) {
+                at = (intptr_t)bk[k] - 1;
+                if (at < 0 || pos - at >= s->window) break;
+                const uint8_t *m = src + at;
+                if (pos <= at || read32(m) != f4) continue;
+                intptr_t l = extend(cur, m, 4, limit < 4096 ? limit : 4096);
+                if (l > blen) { blen = l; o[c].len = (int32_t)l; o[c].dist = (int32_t)(pos - at); c++; }
+            }
+        }
+        first[i] = (int32_t)total;
+        counts[i] = (int32_t)c;
+        total += c;
+        if (c > 0 && cands[total - 1].len >= sufficient) { *last = (int32_t)(total - 1); break; }
+    }
+    return i;
+}
