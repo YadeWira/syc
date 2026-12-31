@@ -209,9 +209,21 @@ def read_stream(b, password=None):
         need(not keys.index_sealed, 'key record flags')
         i = 7 + KEYREC_SIZE[ver]
     out = []
+    # syc up to 1.1.0 could leave one empty record in the stream of an input
+    # of whole blocks: rawLen 0, a block's other fields (not encrypted: a
+    # stored payload of 0 bytes), and after it the last blocks and the end
+    skipped = False
     while True:
         if u32(b, i) == 0:
             i += 4
+            left = len(b) - i
+            if not skipped and left >= 12 + (SEAL if keys else 0):
+                packed, crc = u32(b, i), u32(b, i + 4)
+                size = 8 + (SEAL + (packed & 0x7FFFFFFF) if keys else 0)
+                if (crc == 0 and size + 4 + SEAL <= left) if keys else packed == 0x80000000:
+                    skipped = True
+                    i += size
+                    continue
             break
         if keys:
             k = len(out)
