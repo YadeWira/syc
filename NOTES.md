@@ -219,6 +219,17 @@ load of 17-20 (turbo off): to compare among themselves only.
 `-ec -w 4`: 33.68% (level 4), 32.04% (6), 31.09% (8). `-ec -w 16`: 32.98%,
 31.39%, 30.33%.
 
+`syc b` (one block of the whole file, `--time 1`, the best of two cores, load
+16, turbo off, provisional), MB/s to compress / to decompress:
+
+| level | `-w 1` | `-ec` | `-ec -w 1` |
+|---|---|---|---|
+| 4 | 35.64%, 45 / 2066 | 34.00%, 42 / 2425 | 33.95%, 41 / 1816 |
+| 5 | 35.00%, 36 / 2215 | 33.68%, 33 / 2445 | 33.40%, 36 / 1890 |
+| 6 | 34.11%, 27 / 2167 | 33.39%, 21 / 2492 | 32.26%, 27 / 1862 |
+| 7 | 33.50%, 20 / 2136 | 32.78%, 6.6 / 2595 | 31.70%, 20 / 1867 |
+| 8 | 33.10%, 14 / 2107 | 32.78%, 5.7 / 2271 | 31.29%, 14 / 1849 |
+
 - A far table of 2^20 buckets or more gains 0.1 to 0.2 points and costs 10 to
   30% of time: it leaves the cache.
 - Hashing 8 bytes beats 6 and 7 in size and time.
