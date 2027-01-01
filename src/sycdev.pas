@@ -932,6 +932,7 @@ begin
       CodecCase(what + ', noise', noise, 70000, k);
       CodecCase(what + ', 13 bytes', tiny, 13, k);
       DamageCase(what + ', text', text, 300000, 9, k);
+      DamageCase(what + ', text', text, 300000, 6, k);
     end;
 
     { the known answers, on each path }

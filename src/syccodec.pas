@@ -23,8 +23,9 @@ const
     window's log2, 0 for the 64 KiB of the formats up to v5 }
   WINDOW_SHIFT = 8;
   WINDOW_MASK  = 31 shl WINDOW_SHIFT;
-  { the levels a window works with: its encoder is an optimal parser }
-  WINDOW_MINLEVEL = 9;
+  { the levels a window works with, and the one it takes when none is given }
+  WINDOW_MINLEVEL = 4;
+  WINDOW_LEVEL    = 9;
 
 type
   { Kept between calls, one per thread. }

@@ -50,6 +50,15 @@ type
     farBits: Integer;     { what a far match is priced above its size, in bits }
     seqBits: Integer;     { the same, any sequence (its decode time) }
     entropy: Boolean;     { v7 }
+    { the fast levels' parser instead of the optimal one. Of the above it
+      takes winLog, minFar and entropy; depth: hash chain steps; sufficient:
+      a match this long is not improved; farBits: a far match's whole cost }
+    fast: Boolean;
+    farWays: Integer;     { positions the far table keeps for each hash }
+    farStep: Integer;     { it takes one position of each farStep }
+    lazy: Integer;        { how many bytes ahead a better match may start }
+    accel: Integer;       { steps grow by 1 every 2^accel bytes without one }
+    rate: Integer;        { what a matched byte is worth, in 1/8 bit }
   end;
 
   { Kept between calls, one per thread. }
@@ -60,13 +69,17 @@ type
     son: PUInt32;
     sonLog: Integer;
     work: Pointer;        { the parser's nodes, candidates, path, sequences }
+    near: Pointer;        { the fast parser's: heads and chain, }
+    far: PUInt32;         { the far table, }
+    farSize: SizeInt;     { its bytes, }
+    seqs: Pointer;        { and the sequences }
   end;
 
   TSylzWinDCtx = record
     lits: PByte;
   end;
 
-{ The parameters syc uses for a window of 2^winLog at level 9 or 10. }
+{ The parameters syc uses for a window of 2^winLog at level 4 to 10. }
 function SylzWinDefaults(winLog, level: Integer; entropy: Boolean): TSylzWinParams;
 
 procedure SylzWinCtxInit(out ctx: TSylzWinCtx);
@@ -1520,11 +1533,277 @@ begin
   end;
 end;
 
+{ ── encoder: the fast levels' parser ─────────────────────────────────────── }
+
+{ Levels under 9: hash chains for the last 64 KiB, and for the whole window
+  a table of a few positions by hash of minFar (8 at most) bytes, whose size
+  does not grow with the window's. Each position's best match is the one
+  with the highest rate * length - cost, and a match waits for a better one
+  up to lazy bytes ahead. }
+const
+  FAST_HASHLOG = 16;
+  FAST_TAIL    = 16;         { the last bytes start no match: what is read
+                               and copied stays inside the input }
+  FAST_MAXLEN  = 1 shl 20;   { so that scores fit in 32 bits }
+  { in 1/8 bit }
+  REP_COST  = 64;
+  NEAR_COST = 192;
+  LIT_COST  = 64;
+
+type
+  { Fixed field order: sylzcw.c reads it. }
+  TFastState = record
+    src: PByte;
+    n, window: SizeInt;
+    head: PUInt32;           { the last position + 1 of each 4-byte hash }
+    chain: PUInt16;          { distance to the one before, 0: none }
+    far: PUInt32;            { buckets of positions + 1, newest first }
+    farLog, farWays, farStep, depth, lazy, accel, minFar, enough, farCost, rate: SizeInt;
+    pos, anchor, rep, nextNear, nextFar: SizeInt;
+    seq, seqEnd: PSeq;
+    lit: PByte;
+  end;
+
+  TBest = record
+    len, dist, score: SizeInt;   { len 0: none }
+  end;
+
+{$ifdef SYLZ_C}
+function sylzcw_fast(var s: TFastState): Int32; cdecl; external name 'sylzcw_fast';
+{$endif}
+
+{ The common prefix of a and b, at most limit bytes, knowing len of them. }
+function MatchLen(a, b: PByte; len, limit: SizeInt): SizeInt; inline;
+begin
+  while (len + 8 <= limit) and (PUInt64(a + len)^ = PUInt64(b + len)^) do
+    Inc(len, 8);
+  while (len < limit) and (a[len] = b[len]) do
+    Inc(len);
+  Result := len;
+end;
+
+function HashNear(p: PByte): SizeInt; inline;
+begin
+  Result := UInt32(Read32(p) * UInt32(2654435761)) shr (32 - FAST_HASHLOG);
+end;
+
+function Bucket(const s: TFastState; p: PByte): PUInt32; inline;
+var
+  v: UInt64;
+begin
+  v := PUInt64(p)^;
+  if s.minFar < 8 then
+    v := v shl (8 * (8 - s.minFar));
+  Result := s.far + SizeInt((v * UInt64($9E3779B185EBCA87)) shr (64 - s.farLog)) * s.farWays;
+end;
+
+{ Every position before pos goes in the tables. }
+procedure FastFill(var s: TFastState; pos: SizeInt);
+var
+  i, d, k: SizeInt;
+  h, b: PUInt32;
+begin
+  i := s.nextNear;
+  while i < pos do
+  begin
+    h := s.head + HashNear(s.src + i);
+    d := i + 1 - SizeInt(h^);
+    if (h^ = 0) or (d > 65535) then
+      d := 0;
+    s.chain[i and $FFFF] := UInt16(d);
+    h^ := UInt32(i + 1);
+    Inc(i);
+  end;
+  s.nextNear := i;
+  i := s.nextFar;
+  while i < pos do
+  begin
+    b := Bucket(s, s.src + i);
+    for k := s.farWays - 1 downto 1 do
+      b[k] := b[k - 1];
+    b[0] := UInt32(i + 1);
+    Inc(i, s.farStep);
+  end;
+  s.nextFar := i;
+end;
+
+procedure FastFind(var s: TFastState; pos: SizeInt; out b: TBest);
+var
+  cur: PByte;
+  f: PUInt32;
+  first: UInt32;
+  limit, blen, at, l, d, sc, t, k: SizeInt;
+
+  procedure Take; inline;
+  begin
+    if (b.len = 0) or (sc > b.score) then
+    begin
+      b.len := l;
+      b.dist := d;
+      b.score := sc;
+    end;
+  end;
+
+begin
+  cur := s.src + pos;
+  limit := s.n - pos;
+  if limit > FAST_MAXLEN then
+    limit := FAST_MAXLEN;
+  b.len := 0;
+  b.dist := 0;
+  b.score := 0;
+  if (s.rep <= pos) and (PUInt16(cur)^ = PUInt16(cur - s.rep)^) then
+  begin
+    b.len := MatchLen(cur, cur - s.rep, 2, limit);
+    b.dist := s.rep;
+    b.score := s.rate * b.len - REP_COST;
+    if b.len >= s.enough then
+      Exit;
+  end;
+  FastFill(s, pos);
+  first := Read32(cur);
+  blen := 3;
+  at := SizeInt(s.head[HashNear(cur)]) - 1;
+  t := s.depth;
+  while (t > 0) and (at >= 0) and (pos - at <= 65535) do
+  begin
+    { (at >= pos: put there while looking ahead) }
+    if (at < pos) and (Read32(s.src + at + blen - 3) = Read32(cur + blen - 3))
+       and (Read32(s.src + at) = first) then
+    begin
+      l := MatchLen(cur, s.src + at, 4, limit);
+      if l > blen then
+      begin
+        blen := l;
+        d := pos - at;
+        sc := s.rate * l - NEAR_COST;
+        Take;
+        if (l >= s.enough) or (l + 1 >= limit) then
+          Break;
+      end;
+    end;
+    d := s.chain[at and $FFFF];
+    if d = 0 then
+      Break;
+    Dec(at, d);
+    Dec(t);
+  end;
+  f := Bucket(s, cur);
+  for k := 0 to s.farWays - 1 do
+  begin
+    at := SizeInt(f[k]) - 1;
+    d := pos - at;
+    if (at < 0) or (d >= s.window) then
+      Break;
+    if (d <= 0) or (Read32(s.src + at) <> first) then
+      Continue;
+    l := MatchLen(cur, s.src + at, 4, limit);
+    if (d > NEAR_MAX) and (l < s.minFar) then
+      Continue;
+    if d > NEAR_MAX then
+      sc := s.rate * l - s.farCost
+    else
+      sc := s.rate * l - NEAR_COST;
+    Take;
+  end;
+end;
+
+{ The sequences from s.pos on. True: s.seq has no more room, call again. }
+function FastParse(var s: TFastState): Boolean;
+var
+  pos, last, m, d, i: SizeInt;
+  b, c: TBest;
+begin
+{$ifdef SYLZ_C}
+  if SylzUseAsm then
+    Exit(sylzcw_fast(s) <> 0);
+{$endif}
+  pos := s.pos;
+  last := s.n - FAST_TAIL;
+  while pos < last do
+  begin
+    if s.seq = s.seqEnd then
+    begin
+      s.pos := pos;
+      Exit(True);
+    end;
+    FastFind(s, pos, b);
+    if b.len = 0 then
+    begin
+      Inc(pos, 1 + (pos - s.anchor) shr s.accel);
+      Continue;
+    end;
+    d := 1;
+    while (d <= s.lazy) and (b.len < s.enough) and (pos + d < last) do
+    begin
+      FastFind(s, pos + d, c);
+      if (c.len > 0) and (c.score + (s.rate - LIT_COST) * d > b.score) then
+      begin
+        b := c;
+        Inc(pos, d);
+        d := 0;
+      end;
+      Inc(d);
+    end;
+    m := pos - b.dist;
+    while (pos > s.anchor) and (m > 0) and (s.src[pos - 1] = s.src[m - 1]) do
+    begin
+      Dec(pos);
+      Dec(m);
+      Inc(b.len);
+    end;
+    s.seq^.ll := pos - s.anchor;
+    s.seq^.ml := b.len;
+    s.seq^.dist := b.dist;
+    Inc(s.seq);
+    i := s.anchor;
+    while i < pos do
+    begin
+      Copy16(s.lit + (i - s.anchor), s.src + i);
+      Inc(i, 16);
+    end;
+    Inc(s.lit, pos - s.anchor);
+    Inc(pos, b.len);
+    s.anchor := pos;
+    s.rep := b.dist;
+  end;
+  s.pos := pos;
+  Result := False;
+end;
+
 { ── the encoder's interface ──────────────────────────────────────────────── }
 
 function SylzWinDefaults(winLog, level: Integer; entropy: Boolean): TSylzWinParams;
 begin
   Result.winLog := winLog;
+  Result.fast := level < 9;
+  Result.entropy := entropy;
+  if Result.fast then
+  begin
+    Result.lazy := 1;
+    Result.accel := 8;
+    Result.farStep := 1;
+    Result.minFar := 8;
+    Result.farBits := 38;
+    Result.rate := 42;
+    case level of
+      8: begin Result.farWays := 8; Result.depth := 32; Result.lazy := 2; Result.sufficient := 128; Result.rate := 44; end;
+      7: begin Result.farWays := 4; Result.depth := 8; Result.lazy := 2; Result.sufficient := 96; end;
+      6: begin Result.farWays := 2; Result.depth := 4; Result.lazy := 2; Result.sufficient := 64; Result.accel := 7; end;
+      5: begin Result.farWays := 1; Result.depth := 4; Result.sufficient := 48; Result.farBits := 40; Result.accel := 7; end;
+    else
+      Result.farWays := 1; Result.depth := 1; Result.sufficient := 48; Result.farBits := 40; Result.accel := 6;
+      Result.farStep := 2;
+    end;
+    Result.maxLen := 0;
+    Result.seqBits := 0;
+    Exit;
+  end;
+  Result.farWays := 0;
+  Result.farStep := 0;
+  Result.lazy := 0;
+  Result.accel := 0;
+  Result.rate := 0;
   if level >= 10 then
   begin
     Result.depth := 64;
@@ -1540,7 +1819,6 @@ begin
   Result.minFar := 8;
   Result.farBits := 8;
   Result.seqBits := 4;
-  Result.entropy := entropy;
 end;
 
 procedure SylzWinCtxInit(out ctx: TSylzWinCtx);
@@ -1554,7 +1832,83 @@ begin
   FreeMem(ctx.head);
   FreeMem(ctx.son);
   FreeMem(ctx.work);
+  FreeMem(ctx.near);
+  FreeMem(ctx.far);
+  FreeMem(ctx.seqs);
   SylzWinCtxInit(ctx);
+end;
+
+{ The far table's size, by the window: 2^20 has 2^17 buckets, and past it
+  they grow by half as much (more of them would leave the cache). }
+function FarLog(log: Integer): Integer; inline;
+begin
+  if log <= 20 then
+    Result := log - 3
+  else
+    Result := 17 + (log - 20) div 2;
+end;
+
+procedure FastTables(var ctx: TSylzWinCtx; log: Integer; const p: TSylzWinParams);
+var
+  size: SizeInt;
+begin
+  if ctx.near = nil then
+    ctx.near := GetMem((SizeOf(UInt32) shl FAST_HASHLOG) + 65536 * SizeOf(UInt16));
+  if ctx.seqs = nil then
+    ctx.seqs := GetMem(CHUNK_SEQS * SizeOf(TSeq));
+  size := (SizeInt(p.farWays) * SizeOf(UInt32)) shl FarLog(log);
+  if ctx.farSize < size then
+  begin
+    FreeMem(ctx.far);
+    ctx.far := nil;
+    ctx.farSize := 0;
+    ctx.far := GetMem(size);
+    ctx.farSize := size;
+  end;
+end;
+
+{ The block's sequences, by the fast parser. Returns where the last
+  literals start. }
+function FastBlock(var ctx: TSylzWinCtx; src: PByte; n: SizeInt; log: Integer;
+  const p: TSylzWinParams; var w: TWriter): SizeInt;
+var
+  s: TFastState;
+  more: Boolean;
+begin
+  s.src := src;
+  s.n := n;
+  s.window := SizeInt(1) shl log;
+  s.head := ctx.near;
+  s.chain := PUInt16(s.head + (1 shl FAST_HASHLOG));
+  s.far := ctx.far;
+  s.farLog := FarLog(log);
+  s.farWays := p.farWays;
+  s.farStep := p.farStep;
+  s.depth := p.depth;
+  s.lazy := p.lazy;
+  s.accel := p.accel;
+  s.minFar := p.minFar;
+  s.enough := p.sufficient;
+  s.farCost := 8 * p.farBits;
+  s.rate := p.rate;
+  FillChar(s.head^, SizeOf(UInt32) shl FAST_HASHLOG, 0);
+  FillChar(s.far^, (s.farWays * SizeOf(UInt32)) shl s.farLog, 0);
+  s.pos := 0;
+  s.anchor := 0;
+  s.rep := 1;
+  s.nextNear := 0;
+  s.nextFar := 0;
+  s.lit := w.lit;
+  repeat
+    s.seq := w.seqs;
+    s.seqEnd := w.seqs + CHUNK_SEQS;
+    more := FastParse(s);
+    w.seq := s.seq;
+    w.lit := s.lit;
+    if more then
+      FlushChunk(w);
+  until not more or w.failed;
+  Result := s.anchor;
 end;
 
 function SylzWinCompress(var ctx: TSylzWinCtx; src: PByte; n: SizeInt; dst: PByte;
@@ -1577,7 +1931,9 @@ begin
     log := SYLZ_WIN_MINLOG;
   while (log > SYLZ_WIN_MINLOG) and (SizeInt(1) shl (log - 1) >= n) do
     Dec(log);
-  if (ctx.son = nil) or (ctx.sonLog < log) then
+  if p.fast then
+    FastTables(ctx, log, p)
+  else if (ctx.son = nil) or (ctx.sonLog < log) then
   begin
     { cleared first: GetMem may raise, and the context is used again }
     FreeMem(ctx.son);
@@ -1586,10 +1942,13 @@ begin
     ctx.son := GetMem(SizeInt(8) shl log);
     ctx.sonLog := log;
   end;
-  if ctx.head = nil then
-    ctx.head := GetMem(SizeOf(UInt32) shl HASH_LOG);
-  if ctx.work = nil then
-    ctx.work := GetMem(SizeOf(TWork));
+  if not p.fast then
+  begin
+    if ctx.head = nil then
+      ctx.head := GetMem(SizeOf(UInt32) shl HASH_LOG);
+    if ctx.work = nil then
+      ctx.work := GetMem(SizeOf(TWork));
+  end;
   { the literals (all of the input at most) and the offsets (3 bytes for 4
     at most) }
   size := n + SLACK + n div 4 * 3 + SLACK;
@@ -1618,12 +1977,23 @@ begin
   w.lit := w.lits;
   w.offs := w.lits + n + SLACK;
   w.off := w.offs;
-  w.seqs := @PWork(ctx.work)^.seqs[0];
+  if p.fast then
+    w.seqs := ctx.seqs
+  else
+    w.seqs := @PWork(ctx.work)^.seqs[0];
   w.seq := w.seqs;
   w.rep := 1;
   w.failed := False;
   Move(SYLZ_TOKENS4, w.table, SizeOf(w.table));
   BuildCodes(w.table, w.codes);
+
+  if p.fast then
+  begin
+    tail := FastBlock(ctx, src, n, log, p, w);
+    if w.failed then
+      Exit(-1);
+    Exit(FinishBlock(w, src + tail, n - tail, p.entropy));
+  end;
 
   regions := (n shr REGION_SHIFT) + 1;
   prices := GetMem(regions * SizeOf(TPrices));

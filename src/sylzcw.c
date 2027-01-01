@@ -403,3 +403,154 @@ void sylzcw_parse(node *nodes, intptr_t w, const uint8_t *src, intptr_t before,
         }
     }
 }
+
+/* ── the fast levels' parser: FastParse in sylzwin.pas ────────────────── */
+
+/* the constants of FastParse, scores in 1/8 bit */
+#define FAST_TAIL 16
+#define FAST_MAXLEN (1 << 20)
+#define REP_COST 64
+#define NEAR_COST 192
+#define LIT_COST 64
+
+typedef struct { int32_t ll, ml, dist; } seq_t;
+/* TFastState in sylzwin.pas: the same fields in the same order */
+typedef struct {
+    const uint8_t *src;
+    intptr_t n, window;
+    uint32_t *head;       /* the last position + 1 of each 4-byte hash */
+    uint16_t *chain;      /* distance to the one before, 0: none */
+    uint32_t *far;        /* buckets of positions + 1, newest first */
+    intptr_t farLog, farWays, farStep, depth, lazy, accel, minFar, enough, farCost, rate;
+    intptr_t pos, anchor, rep, nextNear, nextFar;
+    seq_t *seq, *seqEnd;
+    uint8_t *lit;
+} fast_state;
+
+typedef struct { intptr_t len, dist, score; } best_t;
+
+INLINE uint32_t hash_near(const uint8_t *p) { return (read32(p) * 2654435761u) >> 16; }
+INLINE uint32_t *bucket(const fast_state *s, const uint8_t *p)
+{
+    uint64_t v = read64(p);
+    if (s->minFar < 8)
+        v <<= 8 * (8 - s->minFar);
+    return s->far + (uintptr_t)((v * 0x9E3779B185EBCA87ull) >> (64 - s->farLog)) * s->farWays;
+}
+
+INLINE void fill(fast_state *s, intptr_t pos)
+{
+    intptr_t i, d;
+    for (i = s->nextNear; i < pos; i++) {
+        uint32_t *h = s->head + hash_near(s->src + i);
+        d = i + 1 - (intptr_t)*h;
+        s->chain[i & 0xFFFF] = (*h == 0 || d > 65535) ? 0 : (uint16_t)d;
+        *h = (uint32_t)(i + 1);
+    }
+    s->nextNear = i;
+    for (i = s->nextFar; i < pos; i += s->farStep) {
+        uint32_t *b = bucket(s, s->src + i);
+        for (intptr_t k = s->farWays - 1; k > 0; k--)
+            b[k] = b[k - 1];
+        b[0] = (uint32_t)(i + 1);
+    }
+    s->nextFar = i;
+}
+
+INLINE best_t find(fast_state *s, intptr_t pos)
+{
+    const uint8_t *src = s->src, *cur = src + pos;
+    intptr_t limit = s->n - pos, blen = 3, at, l, d, sc;
+    best_t b = {0, 0, 0};
+    if (limit > FAST_MAXLEN)
+        limit = FAST_MAXLEN;
+    if (s->rep <= pos && read16(cur) == read16(cur - s->rep)) {
+        b.len = extend(cur, cur - s->rep, 2, limit);
+        b.dist = s->rep;
+        b.score = s->rate * b.len - REP_COST;
+        if (b.len >= s->enough)
+            return b;
+    }
+    fill(s, pos);
+    uint32_t first = read32(cur);
+    at = (intptr_t)s->head[hash_near(cur)] - 1;
+    for (intptr_t t = s->depth; t > 0 && at >= 0 && pos - at <= 65535; t--) {
+        /* (at >= pos: put there while looking ahead) */
+        if (at < pos && read32(src + at + blen - 3) == read32(cur + blen - 3) && read32(src + at) == first) {
+            l = extend(cur, src + at, 4, limit);
+            if (l > blen) {
+                blen = l;
+                sc = s->rate * l - NEAR_COST;
+                if (b.len == 0 || sc > b.score) {
+                    b.len = l; b.dist = pos - at; b.score = sc;
+                }
+                if (l >= s->enough || l + 1 >= limit)
+                    break;
+            }
+        }
+        d = s->chain[at & 0xFFFF];
+        if (d == 0)
+            break;
+        at -= d;
+    }
+    const uint32_t *f = bucket(s, cur);
+    for (intptr_t k = 0; k < s->farWays; k++) {
+        at = (intptr_t)f[k] - 1;
+        d = pos - at;
+        if (at < 0 || d >= s->window)
+            break;
+        if (d <= 0 || read32(src + at) != first)
+            continue;
+        l = extend(cur, src + at, 4, limit);
+        if (d > NEAR_MAX && l < s->minFar)
+            continue;
+        sc = s->rate * l - (d > NEAR_MAX ? s->farCost : NEAR_COST);
+        if (b.len == 0 || sc > b.score) {
+            b.len = l; b.dist = d; b.score = sc;
+        }
+    }
+    return b;
+}
+
+/* 1: the sequences are full, call again; 0: done */
+int32_t sylzcw_fast(fast_state *s)
+{
+    const uint8_t *src = s->src;
+    intptr_t pos = s->pos, end = s->n - FAST_TAIL, m, ll;
+    while (pos < end) {
+        if (s->seq == s->seqEnd) {
+            s->pos = pos;
+            return 1;
+        }
+        best_t b = find(s, pos);
+        if (b.len == 0) {
+            pos += 1 + ((pos - s->anchor) >> s->accel);
+            continue;
+        }
+        for (intptr_t d = 1; d <= s->lazy && b.len < s->enough && pos + d < end; d++) {
+            best_t c = find(s, pos + d);
+            if (c.len && c.score + (s->rate - LIT_COST) * d > b.score) {
+                b = c;
+                pos += d;
+                d = 0;
+            }
+        }
+        m = pos - b.dist;
+        while (pos > s->anchor && m > 0 && src[pos - 1] == src[m - 1]) {
+            pos--; m--; b.len++;
+        }
+        ll = pos - s->anchor;
+        s->seq->ll = (int32_t)ll;
+        s->seq->ml = (int32_t)b.len;
+        s->seq->dist = (int32_t)b.dist;
+        s->seq++;
+        for (intptr_t i = 0; i < ll; i += 16)
+            copy16(s->lit + i, src + s->anchor + i);
+        s->lit += ll;
+        pos += b.len;
+        s->anchor = pos;
+        s->rep = b.dist;
+    }
+    s->pos = pos;
+    return 0;
+}

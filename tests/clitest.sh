@@ -158,12 +158,18 @@ check "t of a -w" 0 "$SYC" t win.syc
 check "x of a -w" 0 "$SYC" x -q win.syc -o winx
 cmp -s data winx/tree/sub/two || { echo "FAIL: a -w does not come back"; fail=1; }
 check "-w 3" 2 "$SYC" c -f -w 3 data -o e.sylz
-check "-w with level 5" 2 "$SYC" c -f -w 1 -5 data -o e.sylz
+check "-w with level 3" 2 "$SYC" c -f -w 1 -3 data -o e.sylz
+for o in "-w 1 -4" "-w 2 -5 -ec" "-w 1 -6 -t 2" "-w 4 -7" "-w 16 -8 -ec"; do
+  # shellcheck disable=SC2086
+  check "c $o" 0 "$SYC" c -q -f $o data -o f.sylz
+  check "d of c $o" 0 "$SYC" d -q -f f.sylz -o f.out
+  cmp -s data f.out || { echo "FAIL: c $o does not come back"; fail=1; }
+done
 check "-w with -F 2" 2 "$SYC" c -f -w 1 -F 2 data -o e.sylz
 check "-w over -b" 2 "$SYC" c -f -w 8 -b 4 data -o e.sylz
 [ ! -e e.sylz ] || { echo "FAIL: a refused --window left a file"; fail=1; }
 check "b -w" 0 "$SYC" b -w 1 --time 0 data
-[ "$(grep -c 'MB/s' out.txt)" = 2 ] || { echo "FAIL: b -w did not run levels 9 and 10"; cat out.txt; fail=1; }
+[ "$(grep -c 'MB/s' out.txt)" = 7 ] || { echo "FAIL: b -w did not run levels 4 to 10"; cat out.txt; fail=1; }
 
 # syc s, syc r
 check "s" 0 "$SYC" s
